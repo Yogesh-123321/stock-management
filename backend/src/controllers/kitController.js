@@ -723,6 +723,11 @@ async function withResolvedItems(templateDoc) {
   return template;
 }
 
+// A template is locked only once a kit has actually been ISSUED against it.
+// Saved (draft) kits do not lock it. `$ne: "draft"` also covers older records
+// saved before the status field existed.
+const ISSUED_ONLY = { status: { $ne: "draft" } };
+
 // GET /api/kits?search=&activeOnly=1
 export const getKitTemplates = asyncHandler(async (req, res) => {
   const { search, activeOnly } = req.query;
@@ -745,7 +750,7 @@ export const getKitTemplates = asyncHandler(async (req, res) => {
   // Once a template has been issued at least once, its composition is
   // locked (see updateKitTemplate) — the list needs to know this up front
   // so the Edit action can be disabled without a round trip per row.
-  const issuedIds = new Set((await KitIssue.distinct("kitTemplate")).map((id) => String(id)));
+  const issuedIds = new Set((await KitIssue.distinct("kitTemplate", ISSUED_ONLY)).map((id) => String(id)));
   const withCounts = templates.map((t) => ({
     ...t,
     itemCount: Array.isArray(t.items) ? t.items.length : 0,
@@ -762,7 +767,7 @@ export const getKitTemplateById = asyncHandler(async (req, res) => {
     throw new Error("Kit template not found");
   }
   const resolved = await withResolvedItems(template);
-  resolved.hasIssues = !!(await KitIssue.exists({ kitTemplate: template._id }));
+  resolved.hasIssues = !!(await KitIssue.exists({ kitTemplate: template._id, ...ISSUED_ONLY }));
   res.json(resolved);
 });
 
@@ -823,7 +828,7 @@ export const updateKitTemplate = asyncHandler(async (req, res) => {
     description !== undefined ||
     items !== undefined;
   if (changingComposition) {
-    const hasIssues = await KitIssue.exists({ kitTemplate: template._id });
+    const hasIssues = await KitIssue.exists({ kitTemplate: template._id, ...ISSUED_ONLY });
     if (hasIssues) {
       res.status(400);
       throw new Error(
@@ -863,7 +868,7 @@ export const updateKitTemplate = asyncHandler(async (req, res) => {
 
   await template.save();
   const resolved = await withResolvedItems(template);
-  resolved.hasIssues = !!(await KitIssue.exists({ kitTemplate: template._id }));
+  resolved.hasIssues = !!(await KitIssue.exists({ kitTemplate: template._id, ...ISSUED_ONLY }));
   res.json(resolved);
 });
 

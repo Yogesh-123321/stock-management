@@ -12,12 +12,14 @@ import {
 } from "@/components/ui/dialog";
 import PoPreview from "@/components/PoPreview";
 import PiPreview from "@/components/PiPreview";
+import TaxInvoicePreview from "@/components/TaxInvoicePreview";
 import { APPROVAL_LABEL } from "@/lib/permissions";
 
 // Where the source document of each approval type can be fetched from.
 const SOURCE_URL = {
   po: (id) => `/po-generator/${id}`,
   pi: (id) => `/pi-generator/${id}`,
+  taxinvoice: (id) => `/tax-invoice-generator/${id}`,
   vendor: (id) => `/vendors/${id}`,
   buyer: (id) => `/buyers/${id}`,
 };
@@ -282,6 +284,7 @@ export default function ApprovalPreviewDialog({
           )}
           {!loading && !error && doc && type === "po" && <PoPreview po={doc} />}
           {!loading && !error && doc && type === "pi" && <PiPreview pi={doc} />}
+          {!loading && !error && doc && type === "taxinvoice" && <TaxInvoicePreview invoice={doc} />}
           {!loading && !error && doc && (type === "vendor" || type === "buyer") && (
             <div className="rounded-md bg-card p-4">
               <PartyDetails party={doc} type={type} />

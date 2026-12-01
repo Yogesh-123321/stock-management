@@ -37,6 +37,7 @@ const TYPES = [
   { key: "all", label: "All types" },
   { key: "po", label: "Purchase orders" },
   { key: "pi", label: "Proforma invoices" },
+  { key: "taxinvoice", label: "Tax invoices" },
   { key: "vendor", label: "Vendors" },
   { key: "buyer", label: "Buyers" },
 ];
@@ -250,7 +251,7 @@ export default function Approvals() {
                         column). Vendor / buyer registrations keep their short summary. */}
                     {row.details?.party ? (
                       <p className="text-[11px] text-muted-foreground">
-                        {row.entityType === "pi" ? "To" : "From"}: {row.details.party}
+                        {row.entityType === "pi" || row.entityType === "taxinvoice" ? "To" : "From"}: {row.details.party}
                       </p>
                     ) : (
                       row.summary && (

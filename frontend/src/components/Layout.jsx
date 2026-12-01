@@ -22,6 +22,7 @@ import {
   Wallet,
   PackageCheck,
   Truck,
+  Receipt,
 } from "lucide-react";
 import NotificationBell from "@/components/NotificationBell";
 import ThemeToggle from "@/components/ThemeToggle";
@@ -57,6 +58,7 @@ const navItems = [
   { to: "/documents", label: "PO / PI / invoices", icon: FileStack, permission: "documents.view" },
   { to: "/po-generator", label: "PO generator", icon: FileText, permission: "po.create" },
   { to: "/receive", label: "Receive material", icon: PackagePlus, permission: "receive.manage" },
+  { to: "/tax-invoice-generator", label: "Tax invoice generator", icon: Receipt, permission: "taxinvoice.create" },
   // Kit templates + IQC templates live together on one page, as tabs.
   { to: "/templates", label: "Templates", icon: Layers, anyOf: ["kit.manage", "iqc.manage"] },
   { to: "/users", label: "Users & rights", icon: UserCog, permission: "users.manage" },

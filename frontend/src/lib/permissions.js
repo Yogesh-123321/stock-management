@@ -11,6 +11,8 @@ export const PERMISSIONS = [
   { key: "pi.create", group: "Proforma invoices", label: "Create / generate PI" },
   { key: "pi.approve", group: "Proforma invoices", label: "Approve PI", adminOnly: true },
   { key: "challan.create", group: "Delivery challans", label: "Create / generate delivery challan" },
+  { key: "taxinvoice.create", group: "Tax invoices", label: "Create / generate tax invoice" },
+  { key: "taxinvoice.approve", group: "Tax invoices", label: "Approve tax invoice", adminOnly: true },
   { key: "part.request", group: "Parts", label: "Raise new / alternate part request" },
   { key: "part.approve", group: "Parts", label: "Approve part numbers", adminOnly: true },
   { key: "payment.pay", group: "Billing", label: "Billing — view stock-entry invoices, mark them paid & enter UTR" },
@@ -61,6 +63,7 @@ export const PERMISSION_GROUPS = PERMISSIONS.reduce((acc, p) => {
 export const APPROVAL_LABEL = {
   po: "Purchase order",
   pi: "Proforma invoice",
+  taxinvoice: "Tax invoice",
   vendor: "Vendor registration",
   buyer: "Buyer registration",
   part: "Part number",

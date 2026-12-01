@@ -17,6 +17,9 @@ export const PERMISSIONS = [
   { key: "pi.approve", group: "Proforma invoices", label: "Approve PI", adminOnly: true },
   // Delivery challans
   { key: "challan.create", group: "Delivery challans", label: "Create / generate delivery challan" },
+  // Tax invoices
+  { key: "taxinvoice.create", group: "Tax invoices", label: "Create / generate tax invoice" },
+  { key: "taxinvoice.approve", group: "Tax invoices", label: "Approve tax invoice", adminOnly: true },
   // Parts
   { key: "part.request", group: "Parts", label: "Raise new / alternate part request" },
   { key: "part.approve", group: "Parts", label: "Approve part numbers", adminOnly: true },
@@ -79,6 +82,7 @@ export const DEFAULT_PERMISSIONS = {
     "po.create",
     "pi.create",
     "challan.create",
+    "taxinvoice.create",
     "part.request",
     "vendor.create",
     "buyer.create",

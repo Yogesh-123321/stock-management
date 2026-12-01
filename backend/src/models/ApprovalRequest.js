@@ -9,7 +9,7 @@ const approvalRequestSchema = new mongoose.Schema(
   {
     entityType: {
       type: String,
-      enum: ["po", "pi", "vendor", "buyer"],
+      enum: ["po", "pi", "taxinvoice", "vendor", "buyer"],
       required: true,
       index: true,
     },

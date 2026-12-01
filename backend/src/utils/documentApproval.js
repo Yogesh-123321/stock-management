@@ -4,6 +4,7 @@ import { notifyApprovers } from "./notify.js";
 const META = {
   po: { label: "Purchase order", permission: "po.approve", model: "PurchaseOrderGen" },
   pi: { label: "Proforma invoice", permission: "pi.approve", model: "ProformaInvoiceGen" },
+  taxinvoice: { label: "Tax invoice", permission: "taxinvoice.approve", model: "TaxInvoiceGen" },
   vendor: { label: "Vendor registration", permission: "vendor.approve", model: "Vendor" },
   buyer: { label: "Buyer registration", permission: "buyer.approve", model: "Buyer" },
 };
@@ -70,7 +71,7 @@ export async function createDocumentApproval({
   requestRemarks = "",
 }) {
   const entityType = String(docType || "").toLowerCase();
-  const label = entityType === "po" ? "PO" : entityType === "pi" ? "PI" : docType;
+  const label = entityType === "po" ? "PO" : entityType === "pi" ? "PI" : entityType === "taxinvoice" ? "Tax invoice" : docType;
 
   return requestDocumentApproval({
     entityType,

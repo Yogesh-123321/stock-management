@@ -7,10 +7,12 @@ import { mirrorGeneratedPoToReceiving } from "./poGeneratorController.js";
 import { applyPartyDecision, backfillPartyApprovals } from "../utils/partyApproval.js";
 import PurchaseOrderGen from "../models/PurchaseOrderGen.js";
 import ProformaInvoiceGen from "../models/ProformaInvoiceGen.js";
+import TaxInvoiceGen from "../models/TaxInvoiceGen.js";
 
 const ENTITY = {
   po: { label: "Purchase order", permission: "po.approve", model: "PurchaseOrderGen", link: "/approvals" },
   pi: { label: "Proforma invoice", permission: "pi.approve", model: "ProformaInvoiceGen", link: "/approvals" },
+  taxinvoice: { label: "Tax invoice", permission: "taxinvoice.approve", model: "TaxInvoiceGen", link: "/approvals" },
   vendor: { label: "Vendor registration", permission: "vendor.approve", model: "Vendor", link: "/vendors" },
   buyer: { label: "Buyer registration", permission: "buyer.approve", model: "Buyer", link: "/buyers" },
 };
@@ -107,22 +109,30 @@ const sumQty = (items = []) => items.reduce((n, it) => n + (Number(it.quantity) 
 async function enrichRows(rows) {
   const poIds = rows.filter((r) => r.entityType === "po").map((r) => r.entityId);
   const piIds = rows.filter((r) => r.entityType === "pi").map((r) => r.entityId);
-  const [pos, pis] = await Promise.all([
+  const tiIds = rows.filter((r) => r.entityType === "taxinvoice").map((r) => r.entityId);
+  const [pos, pis, tis] = await Promise.all([
     poIds.length ? PurchaseOrderGen.find({ _id: { $in: poIds } }).lean() : [],
     piIds.length ? ProformaInvoiceGen.find({ _id: { $in: piIds } }).lean() : [],
+    tiIds.length ? TaxInvoiceGen.find({ _id: { $in: tiIds } }).lean() : [],
   ]);
   const poMap = new Map(pos.map((d) => [String(d._id), d]));
   const piMap = new Map(pis.map((d) => [String(d._id), d]));
+  const tiMap = new Map(tis.map((d) => [String(d._id), d]));
 
   return rows.map((row) => {
     const out = row.toObject();
-    const src = (row.entityType === "po" ? poMap : row.entityType === "pi" ? piMap : null)?.get(
-      String(row.entityId)
-    );
+    const src = (
+      row.entityType === "po" ? poMap : row.entityType === "pi" ? piMap : row.entityType === "taxinvoice" ? tiMap : null
+    )?.get(String(row.entityId));
     if (!src) return out;
 
     const qty = sumQty(src.items);
-    const party = row.entityType === "po" ? src.supplierName : src.buyerName;
+    const party =
+      row.entityType === "po"
+        ? src.supplierName
+        : row.entityType === "taxinvoice"
+          ? src.buyer?.name || src.consignee?.name
+          : src.buyerName;
     const lineRemarks =
       row.entityType === "po"
         ? (src.items || [])
@@ -131,8 +141,9 @@ async function enrichRows(rows) {
         : [];
     const remarks = [
       ...(row.entityType === "pi" ? [src.specialNote] : []),
+      ...(row.entityType === "taxinvoice" ? [src.termsOfDelivery] : []),
       ...lineRemarks,
-      src.paymentTerms && `Payment terms: ${src.paymentTerms}`,
+      (src.paymentTerms || src.modeTermsOfPayment) && `Payment terms: ${src.paymentTerms || src.modeTermsOfPayment}`,
     ].filter(Boolean);
 
     out.amount = Number(out.amount) > 0 ? out.amount : src.totalAmount ?? null;
