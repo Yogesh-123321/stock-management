@@ -2026,6 +2026,15 @@ function KitsPanel({
                               View only
                             </Badge>
                           )}
+                          {iss.closedAt && (
+                            <Badge
+                              variant="success"
+                              className="gap-1"
+                              title={`Closed on ${fmtDateTime(iss.closedAt)}${iss.closedBy ? ` by ${iss.closedBy}` : ""} — inward stock was booked against this kit`}
+                            >
+                              Closed
+                            </Badge>
+                          )}
                           {iss.revertedAt && (
                             <Badge
                               variant="destructive"
@@ -2068,12 +2077,14 @@ function KitsPanel({
                               size="icon"
                               variant="ghost"
                               title={
-                                iss.isEditable === false
+                                iss.closedAt
+                                  ? "Closed — inward stock was booked against this kit, so it can no longer be edited"
+                                  : iss.isEditable === false
                                   ? "Superseded by a later edit — view only, can no longer be edited"
                                   : "Edit — saves your changes as a saved kit; this entry stays untouched"
                               }
                               onClick={() => setEditingIssue(iss)}
-                              disabled={busyIssueId !== null || iss.isEditable === false}
+                              disabled={busyIssueId !== null || iss.isEditable === false || !!iss.closedAt}
                             >
                               <Pencil className="h-3.5 w-3.5" />
                             </Button>
@@ -2276,7 +2287,7 @@ function KitsPanel({
               : undefined
           }
           onEdit={
-            canManage && previewingIssue.isEditable !== false
+            canManage && previewingIssue.isEditable !== false && !previewingIssue.closedAt
               ? () => {
                   const iss = previewingIssue;
                   setPreviewingIssue(null);

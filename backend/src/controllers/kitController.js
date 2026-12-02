@@ -938,6 +938,13 @@ export const getIssuesForTemplate = asyncHandler(async (req, res) => {
 // the "Issued kits" and "Saved kits" halves of the history never mix.
 export const getKitIssues = asyncHandler(async (req, res) => {
   const filter = { status: "issued" };
+  // Only the LATEST version of each kit is listed (Kit 13-B, not 13 and 13-A
+  // as well). Older versions stay in the database as history; pass ?all=1 to
+  // get every version.
+  if (!(req.query.all === "1" || req.query.all === "true")) {
+    const supersededIds = await KitIssue.distinct("editedFrom", { status: "issued" });
+    if (supersededIds.length) filter._id = { $nin: supersededIds };
+  }
   if (req.query.vendor) filter.vendor = req.query.vendor;
   if (req.query.kit) filter.kitTemplate = req.query.kit;
   const limit = Math.min(Number(req.query.limit) || 200, 1000);
@@ -1423,6 +1430,13 @@ export const editKitIssue = asyncHandler(async (req, res) => {
   if (!original || original.status !== "issued") {
     res.status(404);
     throw new Error("Kit issue not found");
+  }
+
+  if (original.closedAt) {
+    res.status(400);
+    throw new Error(
+      `${original.issueCode || original.kitName} has been closed — inward stock was booked against it, so it can no longer be edited.`
+    );
   }
 
   // Once an edit has been ISSUED from this entry (Kit 1 -> Kit 1A, Kit 1A
@@ -2059,6 +2073,15 @@ export const issueKitDraft = asyncHandler(async (req, res) => {
   if (!draft || draft.status !== "draft") {
     res.status(404);
     throw new Error("Saved kit not found");
+  }
+  if (draft.editedFrom) {
+    const source = await KitIssue.findById(draft.editedFrom).select("closedAt issueCode kitName");
+    if (source?.closedAt) {
+      res.status(400);
+      throw new Error(
+        `${source.issueCode || source.kitName} has been closed (inward stock was booked against it) — this saved edit can no longer be issued. Discard it.`
+      );
+    }
   }
   // A code sent now wins — an explicit "" means "assign it automatically".
   // Nothing sent (e.g. "Issue now" from the Saved kits list) falls back to

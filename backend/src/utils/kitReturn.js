@@ -9,6 +9,7 @@
   a running number that could drift.
 */
 import StockEntry from "../models/StockEntry.js";
+import KitIssue from "../models/KitIssue.js";
 
 export const round3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 const keyOf = (kit, part) => `${kit}|${part}`;
@@ -80,4 +81,19 @@ export async function allocateReturn({ partId, kitIssues, qty, excludeEntryId = 
     throw err;
   }
   return allocations;
+}
+
+/**
+ * Every ISSUED entry (lean, oldest first) of the edit chain(s) the given kit
+ * entries belong to: the original issue plus all its edits (Kit 1, 1A, 1B ...).
+ * Inward stock is booked against a kit as a whole, so what was issued — and
+ * what has come back — is always worked out across the whole chain.
+ */
+export async function chainEntries(kitIds) {
+  const heads = await KitIssue.find({ _id: { $in: kitIds } }).select("rootIssue").lean();
+  const rootIds = [...new Set(heads.map((h) => String(h.rootIssue || h._id)))];
+  if (!rootIds.length) return [];
+  return KitIssue.find({ status: "issued", $or: [{ _id: { $in: rootIds } }, { rootIssue: { $in: rootIds } }] })
+    .sort({ createdAt: 1 })
+    .lean();
 }

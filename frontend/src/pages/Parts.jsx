@@ -1493,7 +1493,7 @@ function PartDetailsDialog({ partId, onClose, onPartUpdated, initialShowHistory 
                     {fmtQty(part.totalQtyInKits)}
                     {part.kitTemplateCount ? (
                       <span className="ml-1.5 text-xs font-sans text-muted-foreground">
-                        issued via {part.kitTemplateCount} kit template(s)
+                        in {part.kitTemplateCount} saved kit template(s)
                       </span>
                     ) : null}
                   </p>
@@ -3918,8 +3918,8 @@ export default function Parts() {
                       className="align-top py-1 text-right font-mono-tech text-muted-foreground"
                       title={
                         p.kitTemplateCount
-                          ? `Issued via ${p.kitTemplateCount} kit template(s)`
-                          : "Not yet issued in any kit"
+                          ? `In saved kits of ${p.kitTemplateCount} kit template(s)`
+                          : "Not in any saved kit"
                       }
                     >
                       {fmtQty(p.totalQtyInKits)}

@@ -5,7 +5,7 @@ import ReceivingSession from "../models/ReceivingSession.js";
 import Part from "../models/Part.js";
 import StockEntry from "../models/StockEntry.js";
 import { bookExistingPart, BookingError } from "../utils/stockBooking.js";
-import { allocateReturn, returnedMap, issuedQty, round3 } from "../utils/kitReturn.js";
+import { allocateReturn, returnedMap, issuedQty, round3, chainEntries } from "../utils/kitReturn.js";
 
 /*
   Receive material -> "Is this inward stock against an issued kit?"
@@ -21,8 +21,10 @@ import { allocateReturn, returnedMap, issuedQty, round3 } from "../utils/kitRetu
 const validId = (id) => mongoose.isValidObjectId(id);
 
 // GET /api/kits/returnable?vendor=<id>
-// Every issued kit entry for this vendor, with — per part — how much went out,
-// how much has already come back, and how much can still be returned.
+// One row per issued kit for this vendor — only its LATEST version (Kit 13-B,
+// not 13 and 13-A as well) and never a kit that has been closed. Per part: how
+// much went out across the whole edit chain, how much has already come back,
+// and how much can still be returned.
 export const getReturnableKits = asyncHandler(async (req, res) => {
   const vendor = String(req.query.vendor || "");
   if (!validId(vendor)) {
@@ -30,31 +32,51 @@ export const getReturnableKits = asyncHandler(async (req, res) => {
     throw new Error("vendor is required");
   }
 
-  const kits = await KitIssue.find({ status: "issued", vendor })
+  const all = await KitIssue.find({ status: "issued", vendor })
     .populate("lines.part", "ttUniquePartNumber itemDescription unit photoUrl")
     .sort({ createdAt: -1 })
     .lean();
 
-  const returned = await returnedMap(kits.map((k) => k._id));
+  // Entries that a later ISSUED edit has replaced are history, not the kit.
+  const superseded = new Set(
+    (await KitIssue.distinct("editedFrom", { status: "issued" })).map((id) => String(id))
+  );
+  const rootOf = (k) => String(k.rootIssue || k._id);
+  const chains = new Map(); // root id -> every entry of that chain
+  for (const k of all) {
+    const r = rootOf(k);
+    if (!chains.has(r)) chains.set(r, []);
+    chains.get(r).push(k);
+  }
+  const heads = all.filter((k) => !superseded.has(String(k._id)) && !k.closedAt);
 
-  const out = kits.map((k) => {
-    // A part can appear on more than one line of the same issue — fold them.
+  const returned = await returnedMap(all.map((k) => k._id));
+
+  const out = heads.map((k) => {
+    const chain = chains.get(rootOf(k)) || [k];
+    // A part can appear on more than one line / entry of the chain — fold them.
     const byPart = new Map();
-    for (const l of k.lines || []) {
-      if (!l.part || !(l.qtyIssued > 0)) continue;
-      const id = String(l.part._id);
-      const row =
-        byPart.get(id) ||
-        {
-          part: { _id: l.part._id, ttUniquePartNumber: l.part.ttUniquePartNumber, itemDescription: l.part.itemDescription, unit: l.part.unit, photoUrl: l.part.photoUrl },
-          issued: 0,
-        };
-      row.issued += l.qtyIssued;
-      byPart.set(id, row);
+    for (const entry of chain) {
+      for (const l of entry.lines || []) {
+        if (!l.part || !(l.qtyIssued > 0)) continue;
+        const id = String(l.part._id);
+        const row =
+          byPart.get(id) ||
+          {
+            part: { _id: l.part._id, ttUniquePartNumber: l.part.ttUniquePartNumber, itemDescription: l.part.itemDescription, unit: l.part.unit, photoUrl: l.part.photoUrl },
+            issued: 0,
+            returned: 0,
+          };
+        row.issued += l.qtyIssued;
+        byPart.set(id, row);
+      }
+    }
+    for (const row of byPart.values()) {
+      for (const entry of chain) row.returned += returned.get(`${entry._id}|${row.part._id}`) || 0;
     }
     const lines = [...byPart.values()].map((r) => {
-      const back = round3(returned.get(`${k._id}|${r.part._id}`) || 0);
-      return { ...r, issued: round3(r.issued), returned: back, returnable: Math.max(0, round3(r.issued - back)) };
+      const back = round3(r.returned);
+      return { part: r.part, issued: round3(r.issued), returned: back, returnable: Math.max(0, round3(r.issued - back)) };
     });
     return {
       _id: k._id,
@@ -106,10 +128,18 @@ export const bookKitReturn = asyncHandler(async (req, res) => {
     res.status(404);
     throw new Error("One of the selected kits could not be found");
   }
+  if (kits.some((k) => k.closedAt)) {
+    res.status(409);
+    throw new Error("One of the selected kits has already been closed");
+  }
   if (kits.some((k) => String(k.vendor) !== String(session.vendor))) {
     res.status(400);
     throw new Error("The selected kits were not issued to this delivery's vendor");
   }
+
+  // What went out / came back is measured across each kit's whole edit chain
+  // (Kit 13, 13-A, 13-B ...), oldest entry first.
+  const chain = await chainEntries(ids);
 
   const retRows = (Array.isArray(returned) ? returned : []).filter((r) => Number(r?.quantity) > 0);
   const prodRows = (Array.isArray(produced) ? produced : []).filter((r) => Number(r?.quantity) > 0);
@@ -136,14 +166,14 @@ export const bookKitReturn = asyncHandler(async (req, res) => {
       res.status(400);
       throw new Error("Returned quantities must be greater than 0");
     }
-    const everIssued = kits.some((k) => issuedQty(k, r.part) > 0);
+    const everIssued = chain.some((k) => issuedQty(k, r.part) > 0);
     if (!everIssued) {
       res.status(400);
       throw new Error("A returned part was not issued in the selected kit(s)");
     }
     let allocations;
     try {
-      allocations = await allocateReturn({ partId: r.part, kitIssues: kits, qty });
+      allocations = await allocateReturn({ partId: r.part, kitIssues: chain, qty });
     } catch (err) {
       const p = await Part.findById(r.part).select("ttUniquePartNumber");
       res.status(err.status || 400);
@@ -213,6 +243,21 @@ export const bookKitReturn = asyncHandler(async (req, res) => {
     }
     throw err;
   }
+
+  // Inward stock has now been taken against these kits -> mark them closed
+  // (every entry of each edit chain, so no older version stays open).
+  const closedBy = req.user?.name || req.user?.username || "";
+  await KitIssue.updateMany(
+    { _id: { $in: chain.map((k) => k._id) }, closedAt: null },
+    {
+      $set: {
+        closedAt: new Date(),
+        closedBy,
+        closedByUser: req.user?._id || null,
+        closeReason: "Inward stock booked against this kit",
+      },
+    }
+  );
 
   session.againstKit = true;
   for (const id of ids) if (!session.kitIssues.some((k) => String(k) === id)) session.kitIssues.push(id);

@@ -154,6 +154,15 @@ const kitIssueSchema = new mongoose.Schema(
 
     // Set when EVERY part of this issue has been put back into stock
     // ("Revert entire kit", or partial reverts that add up to everything).
+    // Set on EVERY entry of a kit's edit chain (Kit 1, 1A, 1B ...) the moment
+    // inward stock is booked against that kit (Receive material -> "inward
+    // stock against an issued kit"). A closed kit is no longer offered for
+    // inward stock and can no longer be edited.
+    closedAt: { type: Date, default: null },
+    closedBy: { type: String, trim: true, default: "" },
+    closedByUser: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    closeReason: { type: String, trim: true, default: "" },
+
     revertedAt: { type: Date, default: null },
     revertedBy: { type: String, trim: true, default: "" },
     revertedByUser: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },

@@ -5,7 +5,7 @@ import Part from "../models/Part.js";
 import PartApprovalRequest from "../models/PartApprovalRequest.js";
 import { bookExistingPart, bookNewPart, BookingError } from "../utils/stockBooking.js";
 import { notifyApprovers } from "../utils/notify.js";
-import { allocateReturn } from "../utils/kitReturn.js";
+import { allocateReturn, chainEntries } from "../utils/kitReturn.js";
 import KitIssue from "../models/KitIssue.js";
 
 // GET /api/stock-entries?purchaseOrder=&vendor=&part=&receivingSession=
@@ -180,7 +180,7 @@ export const updateStockEntry = asyncHandler(async (req, res) => {
   // A line of unused kit parts coming back can't be raised past what the kit(s)
   // it is booked against actually issued (less what has already come back).
   if (entry.kitLink?.kind === "returned") {
-    const kits = await KitIssue.find({ _id: { $in: entry.kitLink.kitIssues || [] } }).sort({ createdAt: 1 }).lean();
+    const kits = await chainEntries(entry.kitLink.kitIssues || []);
     try {
       entry.kitLink.allocations = await allocateReturn({
         partId: entry.part,

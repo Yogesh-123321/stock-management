@@ -18,19 +18,21 @@ import { getEmbeddings, cosineSimilarity, EmbeddingError } from "../utils/embedd
 import { notifyUsers } from "../utils/notify.js";
 
 /*
-  Attaches, to each part, how much of it has actually gone out through
-  issued kits — NOT how much a kit template merely calls for. Creating or
-  editing a KitTemplate must never move this number: a template is just a
-  recipe, so it stays at 0 for every part until a kit built from it is
-  actually issued to someone (POST /api/kits/:id/issue), at which point
-  the issue's own lines (qtyIssued) are what count here.
-    - totalQtyInKits: sum of qtyIssued across every KitIssue line whose
-      ttUniquePartNumber matches this part
-    - kitTemplateCount: how many distinct kit templates this part has
-      actually been issued through (via KitIssue.kitTemplate)
+  Attaches, to each part, how much of it currently sits in SAVED kits — i.e.
+  KitIssue documents with status "draft" (see "Saved kits" tab). Kits that
+  have already been issued are deliberately NOT counted: their stock has
+  already been deducted from the part, so they are no longer "in kits" here.
+  Creating or editing a KitTemplate never moves this number either (a
+  template is just a recipe).
+    - totalQtyInKits: sum of qtyIssued (the planned qty) across every line of
+      every saved (draft) kit whose ttUniquePartNumber matches this part
+    - kitTemplateCount: how many distinct kit templates this part is
+      currently saved in (via KitIssue.kitTemplate)
+  When a saved kit is issued it turns "issued" and drops out of this figure;
+  when it is discarded it drops out as well.
   Matched purely by ttUniquePartNumber (same convention KitTemplate itself
-  uses), computed fresh on every call since kit issues and the parts
-  master change independently of each other. Accepts either a single part
+  uses), computed fresh on every call since kits and the parts master
+  change independently of each other. Accepts either a single part
   document or an array, mirroring what it's given back.
 */
 async function attachKitDemand(parts) {
@@ -40,6 +42,7 @@ async function attachKitDemand(parts) {
   let byCode = new Map();
   if (codes.length) {
     const agg = await KitIssue.aggregate([
+      { $match: { status: "draft" } },
       { $unwind: "$lines" },
       { $match: { "lines.ttUniquePartNumber": { $in: codes } } },
       {
