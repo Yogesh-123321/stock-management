@@ -36,6 +36,10 @@ export const uploadPaymentBillDoc = makeUploader();
 
 export const uploadTaxInvoiceDoc = makeUploader();
 
+// Challan received from a vendor, uploaded as the last step of "Receive material"
+// (alternative to the tax invoice). Streamed to Cloudinary by inwardChallanController.js.
+export const uploadInwardChallanDoc = makeUploader();
+
 // Part photo (JPEG) + datasheet (PDF) — used both when raising a new-part
 // / alternate-part approval request and when editing an existing part
 // from the parts master (see partApprovalRoutes.js and partRoutes.js).

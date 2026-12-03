@@ -32,10 +32,10 @@ const TAB_ICON = { in_iqc_stock: ClipboardList, rejected: XCircle, accepted: Che
 const fmtDate = (d) =>
   d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "";
 
-// Lines are grouped by the tax invoice they arrived under. Anything with no
-// invoice on record (older entries) goes into one "No tax invoice" group.
+// Lines are grouped by the tax invoice (or challan) they arrived under. Anything with
+// neither on record (older entries) goes into one "No tax invoice" group.
 const NO_INVOICE_KEY = "__no_invoice__";
-const invoiceKeyOf = (e) => e.appliedVia?._id || NO_INVOICE_KEY;
+const invoiceKeyOf = (e) => e.appliedVia?._id || e.appliedViaChallan?._id || NO_INVOICE_KEY;
 
 const fmtWhen = (d) =>
   d
@@ -333,10 +333,15 @@ function InvoiceHeader({
   onToggleCollapse,
   onAddPart,
 }) {
-  const { invoice, vendorName, entries } = group;
-  const title = invoice ? `Invoice ${invoice.invoiceNumber || "(no number)"}` : "No tax invoice linked";
+  const { invoice, challan, vendorName, entries } = group;
+  const title = invoice
+    ? `Invoice ${invoice.invoiceNumber || "(no number)"}`
+    : challan
+    ? `Challan ${challan.challanNumber || "(no number)"}`
+    : "No tax invoice linked";
+  const doc = invoice || challan;
   const meta = [
-    invoice?.invoiceDate ? fmtDate(invoice.invoiceDate) : null,
+    invoice?.invoiceDate ? fmtDate(invoice.invoiceDate) : challan?.challanDate ? fmtDate(challan.challanDate) : null,
     vendorName || null,
     `${entries.length} line${entries.length === 1 ? "" : "s"}`,
   ]
@@ -390,15 +395,15 @@ function InvoiceHeader({
             Add part
           </Button>
         )}
-        {invoice?.documentUrl && (
+        {doc?.documentUrl && (
           <a
-            href={invoice.documentUrl}
+            href={doc.documentUrl}
             target="_blank"
             rel="noreferrer"
             onClick={(ev) => ev.stopPropagation()}
             className="text-xs text-primary hover:underline"
           >
-            View invoice
+            {challan && !invoice ? "View challan" : "View invoice"}
           </a>
         )}
       </div>
@@ -537,6 +542,7 @@ export default function IqcStock({ onClose, onChanged }) {
         e.part?.itemDescription,
         e.part?.manufacturerPartNumber,
         e.appliedVia?.invoiceNumber,
+        e.appliedViaChallan?.challanNumber,
         e.vendor?.companyName,
         e.iqcReport?.inspectedBy,
         e.iqcReport?.rejectionReason,
@@ -560,6 +566,7 @@ export default function IqcStock({ onClose, onChanged }) {
         map.set(key, {
           key,
           invoice: e.appliedVia || null,
+          challan: e.appliedViaChallan || null,
           vendorName: e.vendor?.companyName || "",
           entries: [],
         });

@@ -27,6 +27,7 @@ import {
   FileText,
   FileSpreadsheet,
   Receipt,
+  Truck,
   Download,
   Lock,
   LockOpen,
@@ -83,6 +84,7 @@ const TABS = [
   { key: "po", label: "Purchase orders", icon: FileText },
   { key: "pi", label: "Proforma invoices", icon: FileSpreadsheet },
   { key: "tax", label: "Tax invoices", icon: Receipt },
+  { key: "challan", label: "Challans", icon: Truck },
 ];
 
 function StatusPill({ status }) {
@@ -1640,6 +1642,268 @@ function TaxInvoiceTab({ openInvoiceId, onOpenedInvoice, returnTo, onReturn }) {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Challans — received from vendors when stock is booked against a     */
+/* challan (instead of a tax invoice) at the end of "Receive material" */
+/* ------------------------------------------------------------------ */
+
+// Material booked against one challan (same idea as InvoiceStockDialog, minus
+// the AI invoice-vs-stock comparison, which only makes sense for invoices).
+function ChallanStockDialog({ challan, onClose }) {
+  const [entries, setEntries] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!challan?._id) return undefined;
+    let cancelled = false;
+    setLoading(true);
+    api
+      .get(`/inward-challans/${challan._id}/stock-entries`)
+      .then(({ data }) => {
+        if (cancelled) return;
+        setEntries(Array.isArray(data?.entries) ? data.entries : []);
+        setTotal(Number(data?.totalQuantity) || 0);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setEntries([]);
+          setTotal(0);
+        }
+      })
+      .finally(() => !cancelled && setLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [challan?._id]);
+
+  return (
+    <Dialog open={!!challan} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>Challan {challan?.challanNumber || ""} — material booked</DialogTitle>
+          <DialogDescription>
+            {[
+              challan?.vendor?.companyName || challan?.vendor?.name,
+              challan?.purchaseOrder
+                ? `${challan.purchaseOrder.documentType} ${challan.purchaseOrder.documentNumber || ""}`.trim()
+                : null,
+              challan?.challanDate ? fmtDate(challan.challanDate) : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="max-h-[60vh] overflow-y-auto rounded-md border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-[150px]">Part no.</TableHead>
+                <TableHead>Description</TableHead>
+                <TableHead className="w-[90px] text-right">Qty</TableHead>
+                <TableHead className="w-[110px]">Batch</TableHead>
+                <TableHead className="w-[130px]">IQC status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {loading ? (
+                <TableRow>
+                  <TableCell colSpan={5} className="py-6 text-center text-muted-foreground">
+                    Loading…
+                  </TableCell>
+                </TableRow>
+              ) : entries.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={5} className="py-6 text-center text-muted-foreground">
+                    No stock lines are linked to this challan.
+                  </TableCell>
+                </TableRow>
+              ) : (
+                entries.map((e) => (
+                  <TableRow key={e._id}>
+                    <TableCell className="font-mono text-xs">{partNumberOf(e.part)}</TableCell>
+                    <TableCell>{partDescriptionOf(e.part)}</TableCell>
+                    <TableCell className="text-right font-medium">{e.quantityReceived}</TableCell>
+                    <TableCell className="text-xs">{e.batchCode || "—"}</TableCell>
+                    <TableCell className="text-xs">
+                      {{ in_iqc_stock: "In IQC stock", accepted: "Accepted", rejected: "Rejected" }[e.iqcStatus] ||
+                        e.iqcStatus ||
+                        "—"}
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </div>
+        {!loading && entries.length > 0 && (
+          <p className="text-sm text-muted-foreground">
+            {entries.length} line{entries.length === 1 ? "" : "s"} · total quantity {total}
+          </p>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ChallanTab() {
+  const { can } = useAuth();
+  const canDelete = can?.("part.approve");
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [stockFor, setStockFor] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const sort = useSort();
+  const sortedRows = sort.apply(rows, {
+    challanNumber: (r) => r.challanNumber,
+    vendor: (r) => r.vendor?.companyName || r.vendor?.name,
+    against: (r) =>
+      r.purchaseOrder ? `${r.purchaseOrder.documentType} ${r.purchaseOrder.documentNumber || ""}`.trim() : "",
+    date: (r) => {
+      const d = r.challanDate || r.createdAt;
+      return d ? new Date(d).getTime() : null;
+    },
+    quantity: (r) => (r.quantity == null ? null : Number(r.quantity)),
+  });
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { data } = await api.get("/inward-challans", { params: { search: search.trim() || undefined } });
+      setRows(Array.isArray(data) ? data : []);
+    } catch {
+      setRows([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [search]);
+
+  useEffect(() => {
+    const t = setTimeout(load, 250);
+    return () => clearTimeout(t);
+  }, [load]);
+
+  const deleteRow = async (row) => {
+    const label = row.challanNumber || "this challan";
+    const ok = window.confirm(
+      `Delete challan ${label}?\n\nEvery stock entry booked against it will be deleted too. Quantity that was already accepted into main stock will be taken back out, and each part's history will note that it was deleted.\n\nThis cannot be undone.`
+    );
+    if (!ok) return;
+    setDeletingId(row._id);
+    try {
+      const { data } = await api.delete(`/inward-challans/${row._id}`);
+      toast.success(
+        `Challan deleted — ${data.stockLinesDeleted || 0} stock line${data.stockLinesDeleted === 1 ? "" : "s"} removed`
+      );
+      setRows((prev) => prev.filter((r) => r._id !== row._id));
+      if (stockFor?._id === row._id) setStockFor(null);
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Could not delete the challan");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const th =
+    "h-auto px-3 py-2 text-sm font-medium normal-case tracking-normal text-foreground";
+  return (
+    <div className="space-y-4">
+      <div className="relative min-w-[220px]">
+        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          className="pl-9"
+          placeholder="Search by challan number, vendor, GSTIN or PO/PI number"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Challans are added from <strong>Receive material</strong> (last step → “Challan”), where the stock entered for
+        a delivery is booked against the challan.
+      </p>
+
+      <div className="overflow-x-auto rounded-md border">
+        <table className="w-full text-sm">
+          <thead className="bg-muted/50 text-left">
+            <tr>
+              <SortableHead label="Challan no." sortKey="challanNumber" sort={sort.sort} onSort={sort.toggle} className={th} buttonClassName="normal-case tracking-normal" />
+              <SortableHead label="Vendor" sortKey="vendor" sort={sort.sort} onSort={sort.toggle} className={th} buttonClassName="normal-case tracking-normal" />
+              <SortableHead label="Against" sortKey="against" sort={sort.sort} onSort={sort.toggle} className={th} buttonClassName="normal-case tracking-normal" />
+              <SortableHead label="Date" sortKey="date" sort={sort.sort} onSort={sort.toggle} className={th} buttonClassName="normal-case tracking-normal" />
+              <SortableHead label="Quantity" sortKey="quantity" sort={sort.sort} onSort={sort.toggle} className={th} buttonClassName="normal-case tracking-normal" />
+              <th className="px-3 py-2 font-medium text-right">File</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loading ? (
+              <tr>
+                <td colSpan={6} className="px-3 py-6 text-center text-muted-foreground">
+                  Loading…
+                </td>
+              </tr>
+            ) : sortedRows.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-3 py-6 text-center text-muted-foreground">
+                  {search.trim() ? "No challans match that search." : "No challans uploaded yet."}
+                </td>
+              </tr>
+            ) : (
+              sortedRows.map((row) => (
+                <tr
+                  key={row._id}
+                  className="cursor-pointer border-t odd:bg-muted/20 hover:bg-accent/40"
+                  onClick={() => setStockFor(row)}
+                  title="Click to see the material booked against this challan"
+                >
+                  <td className="px-3 py-2 font-medium">
+                    <span className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline">
+                      <Boxes className="h-3.5 w-3.5" />
+                      {row.challanNumber || "—"}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2">{row.vendor?.companyName || row.vendor?.name || "—"}</td>
+                  <td className="px-3 py-2">
+                    {row.purchaseOrder
+                      ? `${row.purchaseOrder.documentType} ${row.purchaseOrder.documentNumber || ""}`.trim()
+                      : "—"}
+                  </td>
+                  <td className="px-3 py-2">{fmtDate(row.challanDate || row.createdAt)}</td>
+                  <td className="px-3 py-2">{row.quantity == null ? "—" : row.quantity}</td>
+                  <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-end gap-2">
+                      <Button variant="outline" size="sm" asChild>
+                        <a href={fileUrl(row.documentUrl)} target="_blank" rel="noreferrer">
+                          <Download className="mr-1 h-4 w-4" /> Open
+                        </a>
+                      </Button>
+                      {canDelete && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={deletingId === row._id}
+                          onClick={() => deleteRow(row)}
+                          title="Delete this challan and the stock booked against it"
+                        >
+                          <Trash2 className="mr-1 h-4 w-4 text-destructive" />
+                          {deletingId === row._id ? "Deleting…" : "Delete"}
+                        </Button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <ChallanStockDialog challan={stockFor} onClose={() => setStockFor(null)} />
+    </div>
+  );
+}
+
 export default function Documents() {
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
@@ -1675,8 +1939,7 @@ export default function Documents() {
       <div>
         <h1 className="text-2xl font-semibold">PO / Invoices</h1>
         <p className="text-sm text-muted-foreground">
-          Purchase orders, proforma invoices and tax invoices — each tracked separately with an open / closed
-          status.
+          Purchase orders, proforma invoices, tax invoices and challans — each tracked separately.
         </p>
       </div>
 
@@ -1696,6 +1959,7 @@ export default function Documents() {
             {tab === "po" && "Purchase orders — received against deliveries, or raised by TISPL in the PO Generator."}
             {tab === "pi" && "Proforma invoices — received from vendors, or generated by TISPL for buyers."}
             {tab === "tax" && "Tax invoices, each raised against an open PO / PI."}
+            {tab === "challan" && "Challans received from vendors — stock booked against a challan instead of a tax invoice."}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -1752,6 +2016,8 @@ export default function Documents() {
               )}
             </div>
           )}
+
+          {tab === "challan" && <ChallanTab />}
 
           {tab === "tax" && (
             <TaxInvoiceTab

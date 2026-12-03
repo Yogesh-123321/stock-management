@@ -7,14 +7,15 @@ import POStep from "@/pages/receive/POStep";
 import PIStep from "@/pages/receive/PIStep";
 import StockEntryStep from "@/pages/receive/StockEntryStep";
 import TaxInvoiceStep from "@/pages/receive/TaxInvoiceStep";
+import ChallanStep from "@/pages/receive/ChallanStep";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import api from "@/lib/api";
 import { CheckCircle2, Clock, MessageSquareText, PauseCircle, Play, Trash2, Plus } from "lucide-react";
 
-const STEPS = ["Vendor & kit", "PO", "PI", "Stock entry", "Tax invoice"];
-const STEP_LABEL = { 1: "Vendor & kit", 2: "Purchase order", 3: "Proforma invoice", 4: "Stock entry", 5: "Tax invoice" };
+const STEPS = ["Vendor & kit", "PO", "PI", "Stock entry", "Invoice / challan"];
+const STEP_LABEL = { 1: "Vendor & kit", 2: "Purchase order", 3: "Proforma invoice", 4: "Stock entry", 5: "Tax invoice / challan" };
 
 const fmtWhen = (d) => {
   if (!d) return "";
@@ -48,6 +49,8 @@ export default function ReceiveMaterial() {
   const [proformaInvoiceDoc, setProformaInvoiceDoc] = useState(null); // PI upload, or null if skipped
   const [stockEntryDone, setStockEntryDone] = useState(false);
   const [stockQuantity, setStockQuantity] = useState(0); // total qty entered in step 4
+  // Last step: is this delivery closed with a tax invoice or with a challan?
+  const [closingDoc, setClosingDoc] = useState("invoice"); // "invoice" | "challan"
   const [done, setDone] = useState(false);
   const [savedAndExited, setSavedAndExited] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -90,6 +93,7 @@ export default function ReceiveMaterial() {
     setPurchaseOrderDoc(null);
     setProformaInvoiceDoc(null);
     setStockEntryDone(false);
+    setClosingDoc("invoice");
     setNotes("");
     setDone(false);
     setSavedAndExited(false);
@@ -284,7 +288,7 @@ export default function ReceiveMaterial() {
           <CheckCircle2 className="h-10 w-10 mx-auto text-success" />
           <h2 className="font-display text-lg font-medium">Receiving complete</h2>
           <p className="text-sm text-muted-foreground">
-            Receiving is complete for {vendor?.companyName}. Material covered by a tax invoice is now in IQC stock —
+            Receiving is complete for {vendor?.companyName}. Material covered by a tax invoice or challan is now in IQC stock —
             it is inspected from the Parts master (MISC stock → IQC stock) and reaches main stock once accepted. Start
             a new receiving session for the next delivery.
           </p>
@@ -367,20 +371,56 @@ export default function ReceiveMaterial() {
           )}
 
           {step === 5 && vendor && (
-            <TaxInvoiceStep
-              vendor={vendor}
-              purchaseOrder={primaryDoc}
-              deliveryDocs={[purchaseOrderDoc, proformaInvoiceDoc]}
-              expectedQuantities={expectedQuantities}
-              enteredQuantity={stockQuantity}
-              sessionId={sessionId}
-              onBack={backToStockEntry}
-              // Tax invoice is the last step, and it can't be skipped. Uploading
-              // it moves the lines into IQC stock; inspection is done separately
-              // (by any user) from the Parts master, so the delivery is finished
-              // here.
-              onUploaded={finishSession}
-            />
+            <div className="space-y-3">
+              {/* Stock can be booked against either a tax invoice or a challan. */}
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-border p-3">
+                <span className="text-sm font-medium mr-2">This delivery came with a:</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={closingDoc === "invoice" ? "default" : "outline"}
+                  onClick={() => setClosingDoc("invoice")}
+                >
+                  Tax invoice
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={closingDoc === "challan" ? "default" : "outline"}
+                  onClick={() => setClosingDoc("challan")}
+                >
+                  Challan
+                </Button>
+              </div>
+
+              {closingDoc === "invoice" ? (
+                <TaxInvoiceStep
+                  vendor={vendor}
+                  purchaseOrder={primaryDoc}
+                  deliveryDocs={[purchaseOrderDoc, proformaInvoiceDoc]}
+                  expectedQuantities={expectedQuantities}
+                  enteredQuantity={stockQuantity}
+                  sessionId={sessionId}
+                  onBack={backToStockEntry}
+                  // Uploading the invoice moves the lines into IQC stock; inspection
+                  // is done separately from the Parts master, so the delivery is
+                  // finished here.
+                  onUploaded={finishSession}
+                />
+              ) : (
+                <ChallanStep
+                  vendor={vendor}
+                  purchaseOrder={primaryDoc}
+                  deliveryDocs={[purchaseOrderDoc, proformaInvoiceDoc]}
+                  expectedQuantities={expectedQuantities}
+                  sessionId={sessionId}
+                  onBack={backToStockEntry}
+                  // Same as the tax invoice: uploading the challan moves the lines
+                  // into IQC stock and the server closes the session.
+                  onUploaded={finishSession}
+                />
+              )}
+            </div>
           )}
 
 

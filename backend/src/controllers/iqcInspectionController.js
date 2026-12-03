@@ -13,6 +13,8 @@ const populateEntry = (query) =>
     // The tax invoice this line arrived under — lets the IQC stock window
     // group material invoice-wise and search by invoice number.
     { path: "appliedVia", select: "invoiceNumber invoiceDate documentUrl originalFileName" },
+    // ...or the challan, when the delivery came with a challan instead of a tax invoice.
+    { path: "appliedViaChallan", select: "challanNumber challanDate documentUrl originalFileName" },
   ]);
 
 /*

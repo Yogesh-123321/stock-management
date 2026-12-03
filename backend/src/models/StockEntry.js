@@ -58,6 +58,11 @@ const stockEntrySchema = new mongoose.Schema(
     // The tax invoice whose upload moved this line out of "awaiting_invoice"
     // and into IQC (see moveDeliveryStockToIqc in taxInvoiceController.js).
     appliedVia: { type: mongoose.Schema.Types.ObjectId, ref: "TaxInvoice", default: null },
+    // Alternative to appliedVia: the challan (received from the vendor) whose upload
+    // moved this line into IQC when the delivery came with a challan instead of a
+    // tax invoice (see inwardChallanController.js). appliedVia stays null for these,
+    // so Billing — which keys off appliedVia — never sees challan stock.
+    appliedViaChallan: { type: mongoose.Schema.Types.ObjectId, ref: "InwardChallan", default: null },
 
     // IQC (Incoming Quality Control) status for this line:
     //   awaiting_invoice - tax invoice hasn't arrived yet; not yet eligible
