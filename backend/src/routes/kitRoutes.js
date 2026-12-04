@@ -13,6 +13,7 @@ import {
   issueKit,
   editKitIssue,
   getKitIssueChainTotals,
+  setKitBatchPrices,
   deleteKitIssueLine,
   getKitIssueRevertable,
   revertKitIssueStock,
@@ -60,6 +61,14 @@ router.post(
 );
 // Revert stock from an issued kit: pick parts (or all) and put them back into main stock.
 router.get("/issues/:issueId/revertable", protect, getKitIssueRevertable);
+// Optional: fill in the rate of a batch this kit drew from that has no price,
+// written onto that batch's stock entries (see setKitBatchPrices).
+router.patch(
+  "/issues/:issueId/batch-prices",
+  protect,
+  requirePermission("kit.issue", "kit.manage"),
+  setKitBatchPrices
+);
 router.post(
   "/issues/:issueId/revert",
   protect,

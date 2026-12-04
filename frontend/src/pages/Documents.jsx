@@ -117,7 +117,7 @@ function StatusFilter({ value, onChange }) {
 /* ------------------------------------------------------------------ */
 /* PO / vendor-PI table (both come from the PurchaseOrder collection)  */
 /* ------------------------------------------------------------------ */
-function DocumentTable({ documentType, emptyLabel }) {
+function DocumentTable({ documentType, emptyLabel, defaultStatus = "" }) {
   const [rows, setRows] = useState([]);
   const sort = useSort();
   const sortedRows = sort.apply(rows, {
@@ -130,7 +130,7 @@ function DocumentTable({ documentType, emptyLabel }) {
     status: (r) => r.lifecycleStatus,
   });
   const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState(defaultStatus);
   const [search, setSearch] = useState("");
   const [busyId, setBusyId] = useState(null);
   const fam = useFamilyRows(sortedRows, (r) => r.documentNumber, { expandAll: !!search.trim() });
@@ -209,7 +209,9 @@ function DocumentTable({ documentType, emptyLabel }) {
             ) : rows.length === 0 ? (
               <tr>
                 <td colSpan={5} className="px-3 py-6 text-center text-muted-foreground">
-                  {emptyLabel}
+                  {status === "open"
+                    ? `No open ${documentType === "Purchase Order" ? "purchase orders" : "documents"} — pick "All statuses" or "Closed" in the filter to see the rest.`
+                    : emptyLabel}
                 </td>
               </tr>
             ) : (
@@ -272,10 +274,10 @@ function DocumentTable({ documentType, emptyLabel }) {
 /* ------------------------------------------------------------------ */
 /* Generated POs (raised by TISPL in the PO Generator)                 */
 /* ------------------------------------------------------------------ */
-function GeneratedPoTable() {
+function GeneratedPoTable({ defaultStatus = "open" }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState(defaultStatus);
   const [search, setSearch] = useState("");
   const [busyId, setBusyId] = useState(null);
 
@@ -384,7 +386,9 @@ function GeneratedPoTable() {
             ) : visible.length === 0 ? (
               <tr>
                 <td colSpan={6} className="px-3 py-6 text-center text-muted-foreground">
-                  No purchase orders generated yet.
+                  {status === "open"
+                    ? 'No open purchase orders — pick "All statuses" or "Closed" in the filter to see the rest.'
+                    : "No purchase orders generated yet."}
                 </td>
               </tr>
             ) : (
@@ -1983,7 +1987,7 @@ export default function Documents() {
               </div>
 
               {poSource === "received" ? (
-                <DocumentTable documentType="Purchase Order" emptyLabel="No purchase orders yet." />
+                <DocumentTable documentType="Purchase Order" emptyLabel="No purchase orders yet." defaultStatus="open" />
               ) : (
                 <GeneratedPoTable />
               )}

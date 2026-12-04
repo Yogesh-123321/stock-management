@@ -170,6 +170,17 @@ const stockEntrySchema = new mongoose.Schema(
     // part's own partTypeBatchNo, which identifies a part *type*, not a
     // delivery lot. Reserved for later use when issuing kit stock.
     batchCode: { type: String, trim: true, default: "" },
+
+    // Set only when the rate on this entry was filled in LATER, from an issued
+    // kit that drew from this batch while it had no price (see
+    // setKitBatchPrices in kitController.js). Entries priced at receiving or
+    // corrected at IQC never carry this.
+    priceEnteredFromKit: {
+      issue: { type: mongoose.Schema.Types.ObjectId, ref: "KitIssue", default: null },
+      issueCode: { type: String, trim: true, default: "" },
+      by: { type: String, trim: true, default: "" },
+      at: { type: Date, default: null },
+    },
   },
   { timestamps: true }
 );

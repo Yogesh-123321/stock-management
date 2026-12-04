@@ -4,11 +4,13 @@ import ExcelJS from "exceljs";
 import KitTemplate from "../models/KitTemplate.js";
 import KitIssue from "../models/KitIssue.js";
 import Part from "../models/Part.js";
+import StockEntry from "../models/StockEntry.js";
 import Vendor from "../models/Vendor.js";
 import { parseKitWorkbook } from "../utils/parseKitSheet.js";
 import { attachPartSuggestions } from "../utils/kitPartSuggest.js";
 import { getAvailableBatches, allocateFromBatches } from "../utils/batchAllocation.js";
 import { returnedMap } from "../utils/kitReturn.js";
+import { attachKitPricing } from "../utils/kitPricing.js";
 import { supplyHintsByPart } from "../utils/supplyHints.js";
 import fs from "fs";
 import path from "path";
@@ -938,11 +940,12 @@ export const getIssuesForTemplate = asyncHandler(async (req, res) => {
 // the "Issued kits" and "Saved kits" halves of the history never mix.
 export const getKitIssues = asyncHandler(async (req, res) => {
   const filter = { status: "issued" };
-  // Only the LATEST version of each kit is listed (Kit 13-B, not 13 and 13-A
-  // as well). Older versions stay in the database as history; pass ?all=1 to
-  // get every version.
-  if (!(req.query.all === "1" || req.query.all === "true")) {
-    const supersededIds = await KitIssue.distinct("editedFrom", { status: "issued" });
+  // Every version of a kit (Kit 13, 13-A, 13-B) is returned, each tagged with
+  // `isLatest` so the screen can show the newest by default and offer the
+  // earlier versions in a dropdown. Pass ?latestOnly=1 to get only the newest.
+  const supersededIds = await KitIssue.distinct("editedFrom", { status: "issued" });
+  const superseded = new Set(supersededIds.map((id) => String(id)));
+  if (req.query.latestOnly === "1" || req.query.latestOnly === "true") {
     if (supersededIds.length) filter._id = { $nin: supersededIds };
   }
   if (req.query.vendor) filter.vendor = req.query.vendor;
@@ -955,10 +958,100 @@ export const getKitIssues = asyncHandler(async (req, res) => {
     .sort({ createdAt: -1 })
     .limit(limit);
   const plain = issues.map((i) => i.toObject());
+  plain.forEach((i) => {
+    i.isLatest = !superseded.has(String(i._id));
+  });
   await attachEditLock(plain);
   await attachPreviouslyIssued(plain);
   await attachTemplateRemarks(plain);
+  await attachKitPricing(plain);
   res.json(plain);
+});
+
+/*
+  PATCH /api/kits/issues/:issueId/batch-prices
+  body: { prices: [{ part, batchCode, rate }] }
+
+  Optional. Lets someone fill in the rate for a batch the kit drew from that
+  has no price on record (the red "Unpriced parts" list in the kit preview).
+  The rate is written onto the stock entries of that part + batch — the same
+  StockEntry.price that receiving / IQC use — so it also updates the batch in
+  stock, Part history and every other kit that drew from it.
+
+  Safe by design:
+    - only (part, batch) pairs this kit actually drew from are accepted;
+    - only batches with NO price at all are filled — a batch that already has
+      a rate is never overwritten here (correct those at IQC / receiving);
+    - empty rates are ignored, 0 is allowed (free issue).
+  Returns what was updated and what could not be (e.g. no stock entry exists
+  for that batch — legacy / opening stock).
+*/
+export const setKitBatchPrices = asyncHandler(async (req, res) => {
+  const issue = await KitIssue.findById(req.params.issueId).select(
+    "status issueCode kitName lines.part lines.ttUniquePartNumber lines.batchBreakdown"
+  );
+  if (!issue || issue.status !== "issued") {
+    res.status(404);
+    throw new Error("Kit issue not found");
+  }
+  const items = Array.isArray(req.body?.prices) ? req.body.prices : [];
+  const filled = items.filter((it) => it && it.rate !== "" && it.rate !== null && it.rate !== undefined);
+  if (!filled.length) {
+    res.status(400);
+    throw new Error("Enter a rate for at least one part");
+  }
+
+  const drawn = new Set();
+  const partNo = new Map();
+  for (const l of issue.lines || []) {
+    partNo.set(String(l.part), l.ttUniquePartNumber);
+    for (const b of l.batchBreakdown || []) {
+      if (Number(b.quantity) > 0) drawn.add(`${l.part}|${b.batchCode || ""}`);
+    }
+  }
+
+  const by = req.user?.name || req.user?.username || "";
+  const results = [];
+  let updatedEntries = 0;
+
+  for (const it of filled) {
+    const rate = Number(it.rate);
+    const batch = String(it.batchCode || "").trim();
+    const partId = String(it.part || "");
+    if (!Number.isFinite(rate) || rate < 0) {
+      res.status(400);
+      throw new Error(`Rate for ${partNo.get(partId) || "a part"} must be a number, 0 or more`);
+    }
+    if (!drawn.has(`${partId}|${batch}`)) {
+      res.status(400);
+      throw new Error("That part / batch is not part of this kit issue");
+    }
+    const base = { part: partId, batchCode: batch, ttUniquePartNumber: partNo.get(partId), rate };
+
+    const entries = await StockEntry.find({ part: partId, batchCode: batch, stockApplied: true }).select("price");
+    if (!entries.length) {
+      results.push({ ...base, updated: 0, reason: "no_stock_entry" });
+      continue;
+    }
+    if (entries.some((e) => e.price !== null && e.price !== undefined)) {
+      results.push({ ...base, updated: 0, reason: "already_priced" });
+      continue;
+    }
+    const r = await StockEntry.updateMany(
+      { _id: { $in: entries.map((e) => e._id) } },
+      {
+        $set: {
+          price: rate,
+          priceEnteredFromKit: { issue: issue._id, issueCode: issue.issueCode || "", by, at: new Date() },
+        },
+      }
+    );
+    const n = r.modifiedCount ?? entries.length;
+    updatedEntries += n;
+    results.push({ ...base, updated: n });
+  }
+
+  res.json({ updatedEntries, results });
 });
 
 // GET /api/kits/issues/:id/export
@@ -977,6 +1070,7 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
   }
   const iss = issue.toObject();
   await attachPreviouslyIssued([iss]); // adds line.qtyPreviouslyIssued (earlier entries of this kit)
+  await attachKitPricing([iss]); // adds line.pricing + iss.pricing (batch-wise material value)
   const v = iss.vendor || {};
   const lines = iss.lines || [];
 
@@ -995,13 +1089,15 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
           hour12: true,
         })
       : "—";
+  const money = (n) =>
+    Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const batchText = (b = []) =>
     b.length ? b.map((x) => `${x.batchCode || "No batch"}: ${x.quantity}`).join(", ") : "";
 
   const THIN = { style: "thin", color: { argb: "FF9CA3AF" } };
   const BOX = { top: THIN, bottom: THIN, left: THIN, right: THIN };
   const NAVY = "FF1F3A5F";
-  const LAST_COL = 11; // K
+  const LAST_COL = 13; // M
 
   const wb = new ExcelJS.Workbook();
   wb.creator = "Inventory Platform";
@@ -1027,14 +1123,16 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
     { width: 11 }, // I  short
     { width: 18 }, // J  status tag
     { width: 32 }, // K  batches
+    { width: 14 }, // L  rate
+    { width: 16 }, // M  amount
   ];
 
   // ---- Title ----
-  ws.mergeCells("C1:K1");
+  ws.mergeCells("C1:M1");
   ws.getCell("C1").value = "TECHNOTRENDZ INNOVATIVE SOLUTIONS PVT. LTD";
   ws.getCell("C1").font = { bold: true, size: 14 };
   ws.getCell("C1").alignment = { vertical: "middle", horizontal: "center" };
-  ws.mergeCells("C2:K2");
+  ws.mergeCells("C2:M2");
   ws.getCell("C2").value = "KIT ISSUE SLIP — MATERIAL ISSUED";
   ws.getCell("C2").font = { bold: true, size: 12, color: { argb: NAVY } };
   ws.getCell("C2").alignment = { vertical: "middle", horizontal: "center" };
@@ -1059,6 +1157,24 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
     ["Issued By (Person)", iss.issuedBy || "—"],
     ["Issued On", fmtIst(iss.createdAt)],
     ["Kits Issued", iss.quantity],
+    [
+      "Material Value (this entry)",
+      `₹ ${money(iss.pricing?.total)}${
+        iss.pricing?.unpricedLines
+          ? ` — ${iss.pricing.unpricedLines} line(s) have no rate and are not counted: ${lines
+              .filter((l) => Number(l.pricing?.unpricedQty) > 0)
+              .map((l) => `${l.ttUniquePartNumber} (×${l.pricing.unpricedQty})`)
+              .join(", ")}`
+          : ""
+      }${iss.pricing?.estimatedLines ? ` — ${iss.pricing.estimatedLines} line(s) use the part master rate` : ""}`,
+    ],
+    iss.pricing && Math.abs((iss.pricing.chainTotal || 0) - (iss.pricing.total || 0)) > 0.005
+      ? ["Material Value (all versions of this kit)", `₹ ${money(iss.pricing.chainTotal)}`]
+      : null,
+    [
+      "Value per Kit (all versions)",
+      iss.pricing?.perKit === null || iss.pricing?.perKit === undefined ? "—" : `₹ ${money(iss.pricing.perKit)}`,
+    ],
     ["Shortage", iss.hasShortage ? "Yes — some parts were issued short (see Qty Short)" : "No"],
     iss.revertedAt ? ["Reverted", `Whole kit reverted to stock on ${fmtIst(iss.revertedAt)}${iss.revertedBy ? ` by ${iss.revertedBy}` : ""}`] : null,
     iss.remarks ? ["Remarks", iss.remarks] : null,
@@ -1068,7 +1184,7 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
     const row = ws.addRow([]);
     const r = row.number;
     ws.mergeCells(`A${r}:B${r}`);
-    ws.mergeCells(`C${r}:K${r}`);
+    ws.mergeCells(`C${r}:M${r}`);
     const l = ws.getCell(`A${r}`);
     l.value = label;
     l.font = { bold: true };
@@ -1096,6 +1212,8 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
     "Qty Short",
     "Status",
     "Batches (FIFO)",
+    "Rate (₹)",
+    "Amount (₹)",
   ]);
   header.font = { bold: true, color: { argb: "FFFFFFFF" } };
   header.fill = { type: "pattern", pattern: "solid", fgColor: { argb: NAVY } };
@@ -1166,7 +1284,13 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
         (ln.previousBatches?.length
           ? `${ln.batchBreakdown?.length ? "\n" : ""}Earlier: ${batchText(ln.previousBatches)}`
           : ""),
+      ln.pricing?.rate ?? "",
+      ln.pricing?.amount ?? 0,
     ]);
+    row.getCell(12).numFmt = "#,##0.00";
+    row.getCell(13).numFmt = "#,##0.00";
+    row.getCell(12).alignment = { vertical: "top", horizontal: "right" };
+    row.getCell(13).alignment = { vertical: "top", horizontal: "right" };
     row.alignment = { vertical: "top", wrapText: true };
     [1, 5, 6, 7, 8, 9, 10].forEach((c) => {
       row.getCell(c).alignment = { vertical: "top", horizontal: "center", wrapText: true };
@@ -1185,7 +1309,7 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
 
   if (lines.length === 0) {
     const r = ws.addRow(["This issue has no lines."]).number;
-    ws.mergeCells(`A${r}:K${r}`);
+    ws.mergeCells(`A${r}:M${r}`);
     ws.getCell(`A${r}`).alignment = { horizontal: "center" };
   } else {
     const sum = (key) => {
@@ -1220,6 +1344,12 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
             };
       ws.getCell(`${col}${r}`).alignment = { horizontal: "center" };
     });
+    ws.getCell(`M${r}`).value = {
+      formula: `SUM(M${firstDataRow}:M${lastDataRow})`,
+      result: iss.pricing?.total || 0,
+    };
+    ws.getCell(`M${r}`).numFmt = "#,##0.00";
+    ws.getCell(`M${r}`).alignment = { horizontal: "right" };
     tot.font = { bold: true };
     tot.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEEF2F7" } };
     for (let c = 1; c <= LAST_COL; c += 1) tot.getCell(c).border = BOX;
@@ -1247,7 +1377,7 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
     });
     ws.mergeCells(`C${kr}:E${kr}`);
     ws.mergeCells(`F${kr}:H${kr}`);
-    ws.mergeCells(`I${kr}:K${kr}`);
+    ws.mergeCells(`I${kr}:M${kr}`);
     keyRow.height = 30;
   }
 
@@ -1257,10 +1387,10 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
   const sig = ws.addRow([]);
   const sr = sig.number;
   ws.mergeCells(`A${sr}:C${sr}`);
-  ws.mergeCells(`F${sr}:K${sr}`);
+  ws.mergeCells(`F${sr}:M${sr}`);
   ws.getCell(`A${sr}`).value = `Issued By: ${iss.issuedBy || ""}`;
   ws.getCell(`F${sr}`).value = "Received By (Name & Signature):";
-  for (const c of [1, 2, 3, 6, 7, 8, 9, 10, 11]) {
+  for (const c of [1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13]) {
     sig.getCell(c).border = { top: THIN };
   }
   sig.font = { bold: true };
@@ -1288,6 +1418,7 @@ export const getKitIssueById = asyncHandler(async (req, res) => {
   await attachEditLock(plain);
   await attachPreviouslyIssued([plain]);
   await attachTemplateRemarks([plain]);
+  await attachKitPricing([plain]);
   res.json(plain);
 });
 

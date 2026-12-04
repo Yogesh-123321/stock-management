@@ -5,7 +5,6 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import FamilyNumberCell from "@/components/FamilyNumberCell";
 import { useFamilyRows } from "@/lib/useFamilyRows";
 import { kitOptionLabel } from "@/lib/kitLabels";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -45,6 +44,12 @@ import {
   Download,
   Loader2,
 } from "lucide-react";
+
+// Rupee amount for display only (Indian digit grouping, always 2 decimals).
+const fmtMoney = (n) =>
+  n === null || n === undefined || n === ""
+    ? "—"
+    : `₹${Number(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 const fmtDateTime = (d) =>
   d
@@ -1087,7 +1092,7 @@ export function lineCompletedHere(l) {
   return required > 0 && prev + issued >= required - 1e-6;
 }
 
-function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll }) {
+function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll, onSavePrices }) {
   const lines = issue.lines || [];
   const { sort, toggle, apply } = useSort();
   const sortedLines = apply(lines, {
@@ -1099,9 +1104,57 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll }
     prevIssued: (l) => Number(l.qtyPreviouslyIssued || 0),
     issued: (l) => Number(l.qtyIssued),
     batches: (l) => formatBatchBreakdown(l.batchBreakdown),
+    rate: (l) => Number(l.pricing?.rate || 0),
+    amount: (l) => Number(l.pricing?.amount || 0),
     short: (l) => Number(l.qtyShort || 0),
   });
   const [downloading, setDownloading] = useState(false);
+  // Optional rates typed for batches that have no price, keyed "partId|batchCode".
+  const [priceInputs, setPriceInputs] = useState({});
+  const [savingPrices, setSavingPrices] = useState(false);
+  const unpricedDraws = lines.flatMap((l) =>
+    (l.pricing?.breakdown || [])
+      .filter((b) => b.source === "none")
+      .map((b) => ({
+        key: `${l.part?._id || l.part}|${b.batchCode || ""}`,
+        partId: l.part?._id || l.part,
+        partNo: l.ttUniquePartNumber,
+        batchCode: b.batchCode || "",
+        quantity: b.quantity,
+      }))
+  );
+  const filledPrices = unpricedDraws.filter((d) => String(priceInputs[d.key] ?? "").trim() !== "");
+  const savePrices = async () => {
+    for (const d of filledPrices) {
+      const v = Number(priceInputs[d.key]);
+      if (!Number.isFinite(v) || v < 0) {
+        toast.error(`Rate for ${d.partNo} must be a number, 0 or more`);
+        return;
+      }
+    }
+    setSavingPrices(true);
+    try {
+      const data = await onSavePrices(
+        filledPrices.map((d) => ({ part: d.partId, batchCode: d.batchCode, rate: Number(priceInputs[d.key]) }))
+      );
+      const skipped = (data?.results || []).filter((r) => !r.updated);
+      if (data?.updatedEntries > 0) {
+        toast.success("Rate saved on the batch's stock entries");
+        setPriceInputs({});
+      }
+      for (const r of skipped) {
+        toast.error(
+          r.reason === "already_priced"
+            ? `${r.ttUniquePartNumber}: this batch already has a rate — correct it at receiving / IQC`
+            : `${r.ttUniquePartNumber}: no stock entry exists for batch ${r.batchCode || "(none)"}, so there is nothing to update`
+        );
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Could not save the rate");
+    } finally {
+      setSavingPrices(false);
+    }
+  };
 
   // This issued kit — who it went to, who issued it, every material — as Excel.
   const downloadContents = async () => {
@@ -1189,6 +1242,86 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll }
             )}
           </div>
 
+          {issue.pricing && (
+            <div className="rounded-lg border border-border bg-secondary/40 px-3 py-2.5">
+              <div className="grid gap-3 text-sm sm:grid-cols-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    Material value (this entry)
+                  </p>
+                  <p className="font-mono-tech text-base font-semibold">{fmtMoney(issue.pricing.total)}</p>
+                </div>
+                {Math.abs((issue.pricing.chainTotal || 0) - (issue.pricing.total || 0)) > 0.005 && (
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      All versions of this kit
+                    </p>
+                    <p className="font-mono-tech text-base">{fmtMoney(issue.pricing.chainTotal)}</p>
+                  </div>
+                )}
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    Value per kit (all versions)
+                  </p>
+                  <p className="font-mono-tech text-base">{fmtMoney(issue.pricing.perKit)}</p>
+                </div>
+              </div>
+              <p className="mt-1.5 text-[11px] text-muted-foreground">
+                Each part is priced at the rate of the batch it was drawn from (weighted average if a batch
+                has more than one receipt).
+                {issue.pricing.estimatedLines > 0 &&
+                  ` ${issue.pricing.estimatedLines} line(s) had no batch price and use the part master rate (marked *).`}
+                {issue.pricing.unpricedLines > 0 &&
+                  ` ${issue.pricing.unpricedLines} line(s) have no rate anywhere and are NOT included in the total.`}
+              </p>
+              {issue.pricing.unpricedLines > 0 && (
+                <div className="mt-1.5 rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-1.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-destructive">
+                    Unpriced parts (not in the total)
+                  </p>
+                  <ul className="mt-1 space-y-1 text-xs">
+                    {unpricedDraws.map((d) => (
+                      <li key={d.key} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="font-mono-tech">{d.partNo}</span>
+                        <span className="text-muted-foreground">
+                          batch {d.batchCode || "—"} × {d.quantity}
+                        </span>
+                        {onSavePrices && (
+                          <Input
+                            type="number"
+                            min="0"
+                            step="any"
+                            placeholder="Rate ₹ (optional)"
+                            value={priceInputs[d.key] ?? ""}
+                            onChange={(e) => setPriceInputs((p) => ({ ...p, [d.key]: e.target.value }))}
+                            className="h-7 w-36 text-xs"
+                          />
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  {onSavePrices && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="h-7"
+                        disabled={savingPrices || filledPrices.length === 0}
+                        onClick={savePrices}
+                      >
+                        {savingPrices ? "Saving…" : "Save rates"}
+                      </Button>
+                      <span className="text-[11px] text-muted-foreground">
+                        Optional. The rate is also saved on that batch's stock entries, so the batch in stock
+                        carries it from now on.
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {issue.remarks && (
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -1212,13 +1345,15 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll }
                   <SortableHead label="Prev. issued" sortKey="prevIssued" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
                   <SortableHead label="Issued" sortKey="issued" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
                   <SortableHead label="Batches" sortKey="batches" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
+                  <SortableHead label="Rate" sortKey="rate" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
+                  <SortableHead label="Amount" sortKey="amount" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
                   <SortableHead label="Short" sortKey="short" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
                 </tr>
               </thead>
               <tbody className="[&_tr:last-child]:border-0 [&_tr:nth-child(odd)]:bg-card [&_tr:nth-child(even)]:bg-muted/50">
                 {lines.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="px-2.5 py-6 text-center text-sm text-muted-foreground">
+                    <td colSpan={11} className="px-2.5 py-6 text-center text-sm text-muted-foreground">
                       This issue has no lines.
                     </td>
                   </tr>
@@ -1274,6 +1409,27 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll }
                       {l.previousBatches?.length > 0 && (
                         <div className="text-[10px] italic" title="Batches this part was drawn from on earlier entries of this kit">
                           Earlier: {formatBatchBreakdown(l.previousBatches)}
+                        </div>
+                      )}
+                    </td>
+                    <td
+                      className="px-2.5 py-1.5 text-xs text-right font-mono-tech"
+                      title={(l.pricing?.breakdown || [])
+                        .map((b) =>
+                          `${b.batchCode || "No batch"}: ${b.quantity} × ${
+                            b.rate === null ? "no rate" : fmtMoney(b.rate) + (b.source === "master" ? " (master rate)" : "")
+                          }`
+                        )
+                        .join("\n")}
+                    >
+                      {l.pricing?.rate === null || l.pricing?.rate === undefined ? "—" : fmtMoney(l.pricing.rate)}
+                      {l.pricing?.estimated && <span className="ml-0.5 text-amber-600">*</span>}
+                    </td>
+                    <td className="px-2.5 py-1.5 text-xs text-right font-mono-tech">
+                      {fmtMoney(l.pricing?.amount ?? 0)}
+                      {l.pricing?.unpricedQty > 0 && (
+                        <div className="text-[10px] text-destructive" title="Quantity with no rate — not counted in the amount">
+                          {l.pricing.unpricedQty} unpriced
                         </div>
                       )}
                     </td>
@@ -1826,10 +1982,15 @@ function KitsPanel({
     code: (i) => i.issueCode,
     vendor: (i) => i.vendor?.companyName,
     qty: (i) => Number(i.quantity),
+    amount: (i) => Number(i.pricing?.total || 0),
     issuedBy: (i) => i.issuedBy,
   });
-  // 12, 12-A, 12-B collapse into one row; the variants open underneath.
-  const issueFam = useFamilyRows(sortedIssues, (i) => i.issueCode, {});
+  // 12, 12-A, 12-B collapse into one row showing the LATEST version; a
+  // dropdown in the Code cell switches that row to any earlier version.
+  const issueFam = useFamilyRows(sortedIssues, (i) => i.issueCode, {
+    mode: "pick",
+    prefer: (i) => i.isLatest,
+  });
   const draftSort = useSort();
   const sortedDrafts = draftSort.apply(drafts, {
     date: (d) => (d.updatedAt ? new Date(d.updatedAt).getTime() : null),
@@ -1842,7 +2003,7 @@ function KitsPanel({
   const loadIssues = useCallback(async () => {
     setLoadingIssues(true);
     try {
-      const { data } = await api.get("/kits/issues", { params: { limit: 25 } });
+      const { data } = await api.get("/kits/issues", { params: { limit: 100 } });
       setIssues(Array.isArray(data) ? data : []);
     } catch (err) {
       toast.error(err.response?.data?.message || "Could not load recent kit issues");
@@ -1972,15 +2133,16 @@ function KitsPanel({
                   <SortableHead label="Code" sortKey="code" sort={issueSort.sort} onSort={issueSort.toggle} className="w-[170px]" />
                   <SortableHead label="Vendor" sortKey="vendor" sort={issueSort.sort} onSort={issueSort.toggle} />
                   <SortableHead label="Qty" sortKey="qty" sort={issueSort.sort} onSort={issueSort.toggle} className="w-[60px]" align="right" />
+                  <SortableHead label="Material value" sortKey="amount" sort={issueSort.sort} onSort={issueSort.toggle} className="w-[120px]" align="right" />
                   <SortableHead label="Issued by" sortKey="issuedBy" sort={issueSort.sort} onSort={issueSort.toggle} className="w-[130px]" />
                   <TableHead className="w-[60px] text-center">Excel</TableHead>
                   {canManage && <TableHead className="w-[100px] text-right">Actions</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {loadingIssues && <TableEmpty colSpan={canManage ? 8 : 7}>Loading…</TableEmpty>}
+                {loadingIssues && <TableEmpty colSpan={canManage ? 9 : 8}>Loading…</TableEmpty>}
                 {!loadingIssues && issues.length === 0 && (
-                  <TableEmpty colSpan={canManage ? 8 : 7}>No kits issued yet.</TableEmpty>
+                  <TableEmpty colSpan={canManage ? 9 : 8}>No kits issued yet.</TableEmpty>
                 )}
                 {!loadingIssues &&
                   issueFam.rows.map(({ row: iss, ...entry }) => (
@@ -2005,8 +2167,24 @@ function KitsPanel({
                         )}
                       </TableCell>
                       <TableCell>
-                        <FamilyNumberCell entry={entry} onToggle={issueFam.toggle}>
-                        <div className="flex flex-wrap items-center gap-1">
+                        <div className="flex flex-wrap items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                          {entry.count > 1 && (
+                            <select
+                              value={String(iss._id)}
+                              onChange={(e) => entry.pick(entry.key, e.target.value)}
+                              title="Switch between the versions of this kit (latest is shown by default)"
+                              className="h-7 max-w-full rounded-md border border-input bg-background px-1.5 font-mono-tech text-xs"
+                            >
+                              {[...entry.members]
+                                .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+                                .map((m) => (
+                                  <option key={m._id} value={String(m._id)}>
+                                    {(m.issueCode || m.kitName) + (m.isLatest ? " · latest" : "")}
+                                  </option>
+                                ))}
+                            </select>
+                          )}
+                          {entry.count === 1 && (
                           <span
                             className="inline-block break-all rounded border border-border bg-[hsl(220_20%_97%)] px-1.5 py-0.5 font-mono-tech text-xs tracking-wide"
                             title={
@@ -2017,6 +2195,16 @@ function KitsPanel({
                           >
                             {iss.issueCode || "—"}
                           </span>
+                          )}
+                          {entry.count > 1 && !iss.isLatest && (
+                            <Badge
+                              variant="warning"
+                              className="gap-1"
+                              title="A newer version of this kit exists — pick it from the dropdown"
+                            >
+                              Older version
+                            </Badge>
+                          )}
                           {iss.isEditable === false && (
                             <Badge
                               variant="secondary"
@@ -2046,10 +2234,34 @@ function KitsPanel({
                             </Badge>
                           )}
                         </div>
-                        </FamilyNumberCell>
                       </TableCell>
                       <TableCell className="truncate">{iss.vendor?.companyName || "—"}</TableCell>
                       <TableCell className="text-right font-mono-tech">{iss.quantity}</TableCell>
+                      <TableCell
+                        className="text-right font-mono-tech text-xs"
+                        title={
+                          iss.pricing
+                            ? `This entry: ${fmtMoney(iss.pricing.total)}` +
+                              (iss.pricing.perKit !== null && iss.pricing.perKit !== undefined
+                                ? `\nPer kit (all versions): ${fmtMoney(iss.pricing.perKit)}`
+                                : "") +
+                              (Math.abs((iss.pricing.chainTotal || 0) - (iss.pricing.total || 0)) > 0.005
+                                ? `\nAll versions of this kit: ${fmtMoney(iss.pricing.chainTotal)}`
+                                : "") +
+                              (iss.pricing.unpricedLines
+                                ? `\n${iss.pricing.unpricedLines} line(s) have no rate and are not counted`
+                                : "") +
+                              (iss.pricing.estimatedLines
+                                ? `\n${iss.pricing.estimatedLines} line(s) use the part master rate`
+                                : "")
+                            : ""
+                        }
+                      >
+                        {fmtMoney(iss.pricing?.total)}
+                        {(iss.pricing?.unpricedLines > 0 || iss.pricing?.estimatedLines > 0) && (
+                          <span className="ml-0.5 text-amber-600">*</span>
+                        )}
+                      </TableCell>
                       <TableCell className="text-xs text-muted-foreground truncate">
                         {iss.issuedBy || "—"}
                       </TableCell>
@@ -2268,6 +2480,21 @@ function KitsPanel({
         <KitIssuePreviewDialog
           issue={previewingIssue}
           onClose={() => setPreviewingIssue(null)}
+          onSavePrices={
+            canManage || canIssue
+              ? async (prices) => {
+                  const id = previewingIssue._id;
+                  const { data } = await api.patch(`/kits/issues/${id}/batch-prices`, { prices });
+                  // Re-read so the totals, rates and the unpriced list reflect what was just saved.
+                  const fresh = (await api.get(`/kits/issues/${id}`)).data;
+                  setPreviewingIssue((prev) =>
+                    prev && prev._id === id ? { ...prev, lines: fresh.lines, pricing: fresh.pricing } : prev
+                  );
+                  loadIssues();
+                  return data;
+                }
+              : undefined
+          }
           onRevertAll={
             canManage || canIssue
               ? () => {

@@ -85,10 +85,10 @@ export default function POStep({ vendor, onUploaded, onSkip, onBack }) {
       });
       const list = Array.isArray(data) ? data : [];
       setOpenDocs(list);
-      if (list.length === 0) setMode("upload");
+      // Stay on "Use an open PO" even when the list is empty — that is the
+      // default page; "Upload a new PO" is one click away.
     } catch (err) {
       toast.error(err.response?.data?.message || "Could not load open purchase orders");
-      setMode("upload");
     } finally {
       setLoadingDocs(false);
     }
@@ -223,6 +223,9 @@ export default function POStep({ vendor, onUploaded, onSkip, onBack }) {
               />
               <p className="text-xs text-muted-foreground">
                 Only purchase orders with an <strong>open</strong> status are listed.
+                {!loadingDocs && openDocs.length === 0 && (
+                  <> There is none for this vendor yet — choose <strong>Upload a new PO</strong> above, or skip this step.</>
+                )}
               </p>
             </div>
 
