@@ -1097,7 +1097,7 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
   const THIN = { style: "thin", color: { argb: "FF9CA3AF" } };
   const BOX = { top: THIN, bottom: THIN, left: THIN, right: THIN };
   const NAVY = "FF1F3A5F";
-  const LAST_COL = 13; // M
+  const LAST_COL = 15; // O
 
   const wb = new ExcelJS.Workbook();
   wb.creator = "Inventory Platform";
@@ -1124,11 +1124,13 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
     { width: 18 }, // J  status tag
     { width: 32 }, // K  batches
     { width: 14 }, // L  rate
-    { width: 16 }, // M  amount
+    { width: 16 }, // M  amount (this entry)
+    { width: 18 }, // N  amount issued on earlier entries of this kit
+    { width: 18 }, // O  total amount (earlier entries + this one)
   ];
 
   // ---- Title ----
-  ws.mergeCells("C1:M1");
+  ws.mergeCells("C1:O1");
   ws.getCell("C1").value = "TECHNOTRENDZ INNOVATIVE SOLUTIONS PVT. LTD";
   ws.getCell("C1").font = { bold: true, size: 14 };
   ws.getCell("C1").alignment = { vertical: "middle", horizontal: "center" };
@@ -1168,6 +1170,9 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
           : ""
       }${iss.pricing?.estimatedLines ? ` — ${iss.pricing.estimatedLines} line(s) use the part master rate` : ""}`,
     ],
+    iss.pricing && Math.abs(iss.pricing.previousTotal || 0) > 0.005
+      ? ["Material Value (earlier entries of this kit)", `₹ ${money(iss.pricing.previousTotal)}`]
+      : null,
     iss.pricing && Math.abs((iss.pricing.chainTotal || 0) - (iss.pricing.total || 0)) > 0.005
       ? ["Material Value (all versions of this kit)", `₹ ${money(iss.pricing.chainTotal)}`]
       : null,
@@ -1184,7 +1189,7 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
     const row = ws.addRow([]);
     const r = row.number;
     ws.mergeCells(`A${r}:B${r}`);
-    ws.mergeCells(`C${r}:M${r}`);
+    ws.mergeCells(`C${r}:O${r}`);
     const l = ws.getCell(`A${r}`);
     l.value = label;
     l.font = { bold: true };
@@ -1214,6 +1219,8 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
     "Batches (FIFO)",
     "Rate (₹)",
     "Amount (₹)",
+    "Prev. Amount (₹)",
+    "Total Amount (₹)",
   ]);
   header.font = { bold: true, color: { argb: "FFFFFFFF" } };
   header.fill = { type: "pattern", pattern: "solid", fgColor: { argb: NAVY } };
@@ -1286,11 +1293,15 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
           : ""),
       ln.pricing?.rate ?? "",
       ln.pricing?.amount ?? 0,
+      // Cost of the same part issued on EARLIER entries of this kit (Kit 10 when this is 10-A) ...
+      ln.pricing?.previous?.amount ?? 0,
+      // ... and everything issued of it up to and including this entry.
+      ln.pricing?.cumulative?.amount ?? ln.pricing?.amount ?? 0,
     ]);
-    row.getCell(12).numFmt = "#,##0.00";
-    row.getCell(13).numFmt = "#,##0.00";
-    row.getCell(12).alignment = { vertical: "top", horizontal: "right" };
-    row.getCell(13).alignment = { vertical: "top", horizontal: "right" };
+    [12, 13, 14, 15].forEach((c) => {
+      row.getCell(c).numFmt = "#,##0.00";
+      row.getCell(c).alignment = { vertical: "top", horizontal: "right" };
+    });
     row.alignment = { vertical: "top", wrapText: true };
     [1, 5, 6, 7, 8, 9, 10].forEach((c) => {
       row.getCell(c).alignment = { vertical: "top", horizontal: "center", wrapText: true };
@@ -1309,7 +1320,7 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
 
   if (lines.length === 0) {
     const r = ws.addRow(["This issue has no lines."]).number;
-    ws.mergeCells(`A${r}:M${r}`);
+    ws.mergeCells(`A${r}:O${r}`);
     ws.getCell(`A${r}`).alignment = { horizontal: "center" };
   } else {
     const sum = (key) => {
@@ -1350,6 +1361,14 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
     };
     ws.getCell(`M${r}`).numFmt = "#,##0.00";
     ws.getCell(`M${r}`).alignment = { horizontal: "right" };
+    [
+      ["N", iss.pricing?.previousTotal || 0],
+      ["O", iss.pricing?.cumulativeTotal ?? iss.pricing?.total ?? 0],
+    ].forEach(([col, result]) => {
+      ws.getCell(`${col}${r}`).value = { formula: `SUM(${col}${firstDataRow}:${col}${lastDataRow})`, result };
+      ws.getCell(`${col}${r}`).numFmt = "#,##0.00";
+      ws.getCell(`${col}${r}`).alignment = { horizontal: "right" };
+    });
     tot.font = { bold: true };
     tot.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEEF2F7" } };
     for (let c = 1; c <= LAST_COL; c += 1) tot.getCell(c).border = BOX;
@@ -1377,7 +1396,7 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
     });
     ws.mergeCells(`C${kr}:E${kr}`);
     ws.mergeCells(`F${kr}:H${kr}`);
-    ws.mergeCells(`I${kr}:M${kr}`);
+    ws.mergeCells(`I${kr}:O${kr}`);
     keyRow.height = 30;
   }
 
@@ -1387,10 +1406,10 @@ export const exportKitIssueById = asyncHandler(async (req, res) => {
   const sig = ws.addRow([]);
   const sr = sig.number;
   ws.mergeCells(`A${sr}:C${sr}`);
-  ws.mergeCells(`F${sr}:M${sr}`);
+  ws.mergeCells(`F${sr}:O${sr}`);
   ws.getCell(`A${sr}`).value = `Issued By: ${iss.issuedBy || ""}`;
   ws.getCell(`F${sr}`).value = "Received By (Name & Signature):";
-  for (const c of [1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13]) {
+  for (const c of [1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]) {
     sig.getCell(c).border = { top: THIN };
   }
   sig.font = { bold: true };

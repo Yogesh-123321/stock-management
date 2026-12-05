@@ -3831,7 +3831,11 @@ export default function Parts() {
           <CardTitle className="text-base font-display">Master part database</CardTitle>
         </CardHeader>
         <CardContent>
-          <Table className="table-fixed w-full">
+          {/* min-w keeps the Description column from being squeezed to nothing when the
+              window is narrow: the fixed-width columns add up to ~920px, so the table
+              never gets narrower than that + ~240px for Description and the card
+              scrolls sideways instead. */}
+          <Table className={`table-fixed w-full ${isApprover ? "min-w-[1170px]" : "min-w-[1060px]"}`}>
             <TableHeader>
               <TableRow>
                 <TableHead className="w-[56px] text-left select-none">S.No</TableHead>

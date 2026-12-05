@@ -126,6 +126,45 @@ function priceLines(lines, ctx) {
   return { total: r2(total), unpricedLines, estimatedLines };
 }
 
+// ---- per-part running totals (used for "cost of what earlier entries issued") ----
+const emptyTotals = () => ({ qty: 0, amount: 0, unpricedQty: 0, estimated: false });
+
+function addTotals(map, code, v) {
+  const a = map.get(code) || emptyTotals();
+  a.qty += v.qty;
+  a.amount += v.amount;
+  a.unpricedQty += v.unpricedQty;
+  a.estimated = a.estimated || v.estimated;
+  map.set(code, a);
+}
+
+// Rounded, display-ready form: average rate over the PRICED quantity only.
+function finishTotals(t) {
+  const priced = t.qty - t.unpricedQty;
+  return {
+    qty: r4(t.qty),
+    amount: r2(t.amount),
+    rate: priced > 1e-9 ? r4(t.amount / priced) : null,
+    unpricedQty: r4(t.unpricedQty),
+    estimated: !!t.estimated,
+  };
+}
+
+// part code -> totals, for lines that priceLines() has already priced.
+function partTotals(lines) {
+  const m = new Map();
+  for (const l of lines || []) {
+    if (!l.pricing || !l.ttUniquePartNumber) continue;
+    addTotals(m, l.ttUniquePartNumber, {
+      qty: Number(l.qtyIssued) || 0,
+      amount: l.pricing.amount,
+      unpricedQty: l.pricing.unpricedQty,
+      estimated: l.pricing.estimated,
+    });
+  }
+  return m;
+}
+
 /**
  * Adds `pricing` to every line and to every issue in `list` (plain objects):
  *
@@ -135,7 +174,18 @@ function priceLines(lines, ctx) {
  *     chainTotal,     // value across the whole edit chain (Kit 13, 13-A, 13-B …)
  *     unpricedLines,  // lines with some quantity that had no rate at all
  *     estimatedLines, // lines that used the part master's rate for some quantity
+ *     previousTotal,  // value of the material issued on EARLIER entries of this chain (Kit 10 when viewing 10-A)
+ *     cumulativeTotal,// previousTotal + total — everything issued up to and including this entry
  *   }
+ *
+ * and, on every line, next to this entry's own `amount` / `rate`:
+ *
+ *   line.pricing.previous   = { qty, amount, rate, unpricedQty, estimated }  // same part, earlier entries
+ *   line.pricing.cumulative = { qty, amount, rate, unpricedQty, estimated }  // earlier entries + this one
+ *
+ * so an item issued on Kit 10 keeps its cost visible on Kit 10-A, 10-B …
+ * ("earlier" = same edit chain, created before this entry — the same rule
+ * the "Prev. issued" column uses).
  *
  * `chainTotal` adds up every ISSUED entry of the chain, because each entry only
  * records what it deducted itself (a partial edit lists only the parts it
@@ -152,7 +202,7 @@ export async function attachKitPricing(list) {
     status: "issued",
     $or: [{ _id: { $in: roots } }, { rootIssue: { $in: roots } }],
   })
-    .select("rootIssue editedFrom quantity lines.part lines.qtyIssued lines.batchBreakdown")
+    .select("rootIssue editedFrom quantity createdAt lines.part lines.ttUniquePartNumber lines.qtyIssued lines.batchBreakdown")
     .lean();
 
   const partIds = [];
@@ -165,6 +215,9 @@ export async function attachKitPricing(list) {
   for (const d of chainDocs) {
     const t = priceLines(d.lines, ctx).total;
     chainTotals.set(rootOf(d), r2((chainTotals.get(rootOf(d)) || 0) + t));
+    d._total = t;
+    d._at = d.createdAt ? new Date(d.createdAt).getTime() : 0;
+    d._byPart = partTotals(d.lines);
   }
 
   // Kits the chain covers = quantity on its newest (non-superseded) entry,
@@ -178,6 +231,34 @@ export async function attachKitPricing(list) {
   for (const iss of issues) {
     const t = priceLines(iss.lines, ctx);
     const qty = Number(iss.quantity) || 0;
+
+    // Everything issued (and its cost) on EARLIER entries of this chain.
+    const at = iss.createdAt ? new Date(iss.createdAt).getTime() : 0;
+    const prevByPart = new Map();
+    let previousTotal = 0;
+    for (const d of chainDocs) {
+      if (rootOf(d) !== rootOf(iss) || idOf(d._id) === idOf(iss._id) || d._at >= at) continue;
+      previousTotal += d._total;
+      for (const [code, v] of d._byPart) addTotals(prevByPart, code, v);
+    }
+    for (const line of iss.lines || []) {
+      if (!line.pricing) continue;
+      const prev = prevByPart.get(line.ttUniquePartNumber) || emptyTotals();
+      const own = {
+        qty: Number(line.qtyIssued) || 0,
+        amount: line.pricing.amount,
+        unpricedQty: line.pricing.unpricedQty,
+        estimated: line.pricing.estimated,
+      };
+      line.pricing.previous = finishTotals(prev);
+      line.pricing.cumulative = finishTotals({
+        qty: prev.qty + own.qty,
+        amount: prev.amount + own.amount,
+        unpricedQty: prev.unpricedQty + own.unpricedQty,
+        estimated: prev.estimated || own.estimated,
+      });
+    }
+
     const chainTotal = chainTotals.has(rootOf(iss)) ? chainTotals.get(rootOf(iss)) : t.total;
     const kits = chainQty.get(rootOf(iss)) || qty;
     iss.pricing = {
@@ -185,6 +266,8 @@ export async function attachKitPricing(list) {
       // Value of ONE kit, from every version of the kit combined.
       perKit: kits > 0 ? r2(chainTotal / kits) : null,
       chainTotal,
+      previousTotal: r2(previousTotal),
+      cumulativeTotal: r2(previousTotal + t.total),
       unpricedLines: t.unpricedLines,
       estimatedLines: t.estimatedLines,
     };

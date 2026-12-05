@@ -1107,6 +1107,8 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll, 
     batches: (l) => formatBatchBreakdown(l.batchBreakdown),
     rate: (l) => Number(l.pricing?.rate || 0),
     amount: (l) => Number(l.pricing?.amount || 0),
+    prevAmount: (l) => Number(l.pricing?.previous?.amount || 0),
+    totalAmount: (l) => Number(l.pricing?.cumulative?.amount ?? l.pricing?.amount ?? 0),
     short: (l) => Number(l.qtyShort || 0),
   });
   const [downloading, setDownloading] = useState(false);
@@ -1166,7 +1168,7 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll, 
 
   return (
     <div className="fixed inset-0 z-[120] flex items-start justify-center overflow-y-auto bg-black/50 p-4">
-      <ResizablePanel defaultWidth={896}>
+      <ResizablePanel defaultWidth={1280}>
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border bg-card px-5 py-3">
           <div className="min-w-0">
             <h2 className="font-display text-base font-semibold flex items-center gap-2">
@@ -1236,7 +1238,7 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll, 
             {issue.kitCode && (
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  Kit code
+                  Kit serial no.
                 </p>
                 <p className="break-all font-mono-tech text-xs">{issue.kitCode}</p>
               </div>
@@ -1245,13 +1247,21 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll, 
 
           {issue.pricing && (
             <div className="rounded-lg border border-border bg-secondary/40 px-3 py-2.5">
-              <div className="grid gap-3 text-sm sm:grid-cols-3">
+              <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                     Material value (this entry)
                   </p>
                   <p className="font-mono-tech text-base font-semibold">{fmtMoney(issue.pricing.total)}</p>
                 </div>
+                {Math.abs(issue.pricing.previousTotal || 0) > 0.005 && (
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      Earlier entries of this kit
+                    </p>
+                    <p className="font-mono-tech text-base">{fmtMoney(issue.pricing.previousTotal)}</p>
+                  </div>
+                )}
                 {Math.abs((issue.pricing.chainTotal || 0) - (issue.pricing.total || 0)) > 0.005 && (
                   <div>
                     <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -1335,26 +1345,28 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll, 
           <p className="text-xs text-muted-foreground">{lines.length} line(s) on this issue</p>
 
           <div className="max-h-[60vh] overflow-auto rounded-lg border border-border">
-            <table className="w-full text-sm">
+            <table className="w-full text-sm [&_th]:px-1.5 [&_th]:text-[11px]">
               <thead className="bg-secondary [&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-secondary [&_th]:shadow-[0_1px_0_rgba(0,0,0,0.18)]">
                 <tr className="border-b border-border">
-                  <SortableHead label="TT part #" sortKey="partNo" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
-                  <SortableHead label="Description" sortKey="description" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
-                  <SortableHead label="Qty/kit" sortKey="qtyPerKit" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
-                  <SortableHead label="Unit" sortKey="unit" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
-                  <SortableHead label="Required" sortKey="required" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
-                  <SortableHead label="Prev. issued" sortKey="prevIssued" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
-                  <SortableHead label="Issued" sortKey="issued" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
-                  <SortableHead label="Batches" sortKey="batches" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
-                  <SortableHead label="Rate" sortKey="rate" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
-                  <SortableHead label="Amount" sortKey="amount" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
-                  <SortableHead label="Short" sortKey="short" sort={sort} onSort={toggle} className="px-2.5 py-1.5 h-auto whitespace-nowrap" />
+                  <SortableHead label="TT part #" sortKey="partNo" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
+                  <SortableHead label="Description" sortKey="description" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
+                  <SortableHead label="Qty/kit" sortKey="qtyPerKit" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
+                  <SortableHead label="Unit" sortKey="unit" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
+                  <SortableHead label="Required" sortKey="required" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
+                  <SortableHead label="Prev. issued" sortKey="prevIssued" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
+                  <SortableHead label="Issued" sortKey="issued" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
+                  <SortableHead label="Batches" sortKey="batches" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
+                  <SortableHead label="Rate" sortKey="rate" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
+                  <SortableHead label="Amount" sortKey="amount" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
+                  <SortableHead label="Prev. amount" sortKey="prevAmount" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
+                  <SortableHead label="Total amount" sortKey="totalAmount" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
+                  <SortableHead label="Short" sortKey="short" sort={sort} onSort={toggle} className="px-1.5 py-1.5 h-auto whitespace-normal leading-tight align-bottom" />
                 </tr>
               </thead>
               <tbody className="[&_tr:last-child]:border-0 [&_tr:nth-child(odd)]:bg-card [&_tr:nth-child(even)]:bg-muted/50">
                 {lines.length === 0 && (
                   <tr>
-                    <td colSpan={11} className="px-2.5 py-6 text-center text-sm text-muted-foreground">
+                    <td colSpan={13} className="px-1.5 py-6 text-center text-sm text-muted-foreground">
                       This issue has no lines.
                     </td>
                   </tr>
@@ -1377,20 +1389,20 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll, 
                           : "")
                     }
                   >
-                    <td className="px-2.5 py-1.5 text-xs font-mono-tech">{l.ttUniquePartNumber}</td>
-                    <td className="px-2.5 py-1.5 text-xs">
+                    <td className="px-1.5 py-1.5 text-xs font-mono-tech">{l.ttUniquePartNumber}</td>
+                    <td className="min-w-[150px] break-words px-1.5 py-1.5 text-xs leading-snug">
                       {l.part?.itemDescription || l.itemDescription || "—"}
                     </td>
-                    <td className="px-2.5 py-1.5 text-xs text-right font-mono-tech">{l.qtyPerKit}</td>
-                    <td className="px-2.5 py-1.5 text-xs">{l.part?.unit || "—"}</td>
-                    <td className="px-2.5 py-1.5 text-xs text-right font-mono-tech">{l.qtyRequired}</td>
+                    <td className="px-1.5 py-1.5 text-xs text-right font-mono-tech">{l.qtyPerKit}</td>
+                    <td className="px-1.5 py-1.5 text-xs">{l.part?.unit || "—"}</td>
+                    <td className="px-1.5 py-1.5 text-xs text-right font-mono-tech">{l.qtyRequired}</td>
                     <td
-                      className="px-2.5 py-1.5 text-xs text-right font-mono-tech text-muted-foreground"
+                      className="px-1.5 py-1.5 text-xs text-right font-mono-tech text-muted-foreground"
                       title="Already issued of this part by earlier issues of this kit (same kit code), before this entry"
                     >
                       {l.qtyPreviouslyIssued ?? 0}
                     </td>
-                    <td className="px-2.5 py-1.5 text-xs text-right font-mono-tech">
+                    <td className="px-1.5 py-1.5 text-xs text-right font-mono-tech">
                       {l.qtyIssued}
                       {Number(l.qtyReverted) > 0 && (
                         <div
@@ -1403,7 +1415,7 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll, 
                         </div>
                       )}
                     </td>
-                    <td className="px-2.5 py-1.5 text-xs text-muted-foreground">
+                    <td className="px-1.5 py-1.5 text-xs text-muted-foreground">
                       {l.batchBreakdown?.length > 0 || !l.previousBatches?.length
                         ? formatBatchBreakdown(l.batchBreakdown)
                         : null}
@@ -1414,7 +1426,7 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll, 
                       )}
                     </td>
                     <td
-                      className="px-2.5 py-1.5 text-xs text-right font-mono-tech"
+                      className="px-1.5 py-1.5 text-xs text-right font-mono-tech"
                       title={(l.pricing?.breakdown || [])
                         .map((b) =>
                           `${b.batchCode || "No batch"}: ${b.quantity} × ${
@@ -1423,10 +1435,22 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll, 
                         )
                         .join("\n")}
                     >
-                      {l.pricing?.rate === null || l.pricing?.rate === undefined ? "—" : fmtMoney(l.pricing.rate)}
+                      {l.pricing?.rate === null || l.pricing?.rate === undefined ? (
+                        // Nothing issued on THIS entry (e.g. a partial edit): show the rate the
+                        // earlier entries of the kit paid, so the part's cost is never blank.
+                        l.pricing?.cumulative?.rate === null || l.pricing?.cumulative?.rate === undefined ? (
+                          "—"
+                        ) : (
+                          <span className="text-muted-foreground" title="Rate from earlier entries of this kit">
+                            {fmtMoney(l.pricing.cumulative.rate)}
+                          </span>
+                        )
+                      ) : (
+                        fmtMoney(l.pricing.rate)
+                      )}
                       {l.pricing?.estimated && <span className="ml-0.5 text-amber-600">*</span>}
                     </td>
-                    <td className="px-2.5 py-1.5 text-xs text-right font-mono-tech">
+                    <td className="px-1.5 py-1.5 text-xs text-right font-mono-tech">
                       {fmtMoney(l.pricing?.amount ?? 0)}
                       {l.pricing?.unpricedQty > 0 && (
                         <div className="text-[10px] text-destructive" title="Quantity with no rate — not counted in the amount">
@@ -1434,7 +1458,32 @@ function KitIssuePreviewDialog({ issue, onClose, onEdit, onRevert, onRevertAll, 
                         </div>
                       )}
                     </td>
-                    <td className="px-2.5 py-1.5 text-xs text-right font-mono-tech">
+                    <td
+                      className="px-1.5 py-1.5 text-xs text-right font-mono-tech text-muted-foreground"
+                      title={
+                        l.pricing?.previous?.qty > 0
+                          ? `${l.pricing.previous.qty} issued on earlier entries of this kit` +
+                            (l.pricing.previous.rate !== null ? ` @ ${fmtMoney(l.pricing.previous.rate)}` : "")
+                          : "Nothing of this part was issued on earlier entries of this kit"
+                      }
+                    >
+                      {l.pricing?.previous?.qty > 0 ? fmtMoney(l.pricing.previous.amount) : "—"}
+                      {l.pricing?.previous?.estimated && <span className="ml-0.5 text-amber-600">*</span>}
+                      {l.pricing?.previous?.unpricedQty > 0 && (
+                        <div className="text-[10px] text-destructive">{l.pricing.previous.unpricedQty} unpriced</div>
+                      )}
+                    </td>
+                    <td
+                      className="px-1.5 py-1.5 text-xs text-right font-mono-tech font-medium"
+                      title={
+                        l.pricing?.cumulative
+                          ? `${l.pricing.cumulative.qty} issued in total (earlier entries + this one)`
+                          : ""
+                      }
+                    >
+                      {fmtMoney(l.pricing?.cumulative?.amount ?? l.pricing?.amount ?? 0)}
+                    </td>
+                    <td className="px-1.5 py-1.5 text-xs text-right font-mono-tech">
                       {lineManuallyCompleted(l) && !(overBy > 0) ? (
                         <span
                           className="font-semibold text-green-700 dark:text-green-400"
@@ -2290,6 +2339,9 @@ function KitsPanel({
                             ? `This entry: ${fmtMoney(iss.pricing.total)}` +
                               (iss.pricing.perKit !== null && iss.pricing.perKit !== undefined
                                 ? `\nPer kit (all versions): ${fmtMoney(iss.pricing.perKit)}`
+                                : "") +
+                              (Math.abs(iss.pricing.previousTotal || 0) > 0.005
+                                ? `\nEarlier entries of this kit: ${fmtMoney(iss.pricing.previousTotal)}`
                                 : "") +
                               (Math.abs((iss.pricing.chainTotal || 0) - (iss.pricing.total || 0)) > 0.005
                                 ? `\nAll versions of this kit: ${fmtMoney(iss.pricing.chainTotal)}`
