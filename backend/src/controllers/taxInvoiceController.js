@@ -416,7 +416,7 @@ export const getTaxInvoiceLineMatch = asyncHandler(async (req, res) => {
       if (descSim < MIN_MATCH_SIMILARITY) continue;
       const partScore = partNumberScore(invoiceLines[i].partNumber, partNumberOf(stockEntries[j].part));
       const qtyScore = quantityScore(invoiceLines[i].quantity, stockEntries[j].quantityReceived);
-      const priceScoreValue = priceScore(invoiceLines[i].unitPrice, stockEntries[j].part?.price);
+      const priceScoreValue = priceScore(invoiceLines[i].unitPrice, stockEntries[j].price ?? stockEntries[j].part?.price);
       pairs.push({
         i,
         j,
@@ -460,7 +460,7 @@ export const getTaxInvoiceLineMatch = asyncHandler(async (req, res) => {
       differences.push({
         field: "price",
         invoiceValue: invoiceLine.unitPrice,
-        enteredValue: stockEntry.part?.price ?? null,
+        enteredValue: stockEntry.price ?? stockEntry.part?.price ?? null,
       });
     }
 

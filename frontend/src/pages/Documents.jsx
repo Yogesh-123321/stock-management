@@ -670,6 +670,15 @@ const pageChipCls = (active) =>
     active ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card hover:bg-secondary"
   }`;
 
+// Price of the material as entered for this delivery. Falls back to the part
+// master's registered price for older entries that have no price of their own.
+const entryPriceOf = (e) => {
+  const v = e?.price ?? e?.part?.price;
+  return v == null || v === "" || Number.isNaN(Number(v)) ? null : Number(v);
+};
+const fmtEntryMoney = (n) =>
+  n == null ? "—" : Number(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 function InvoiceStockDialog({ invoice, onClose }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -794,7 +803,7 @@ function InvoiceStockDialog({ invoice, onClose }) {
     invQty: (m) => (m.invoiceLine.quantity == null ? null : Number(m.invoiceLine.quantity)),
     entQty: (m) => Number(m.stockEntry.quantityReceived),
     invPrice: (m) => (m.invoiceLine.unitPrice == null ? null : Number(m.invoiceLine.unitPrice)),
-    regPrice: (m) => (m.stockEntry.part?.price == null ? null : Number(m.stockEntry.part.price)),
+    regPrice: (m) => entryPriceOf(m.stockEntry),
     score: (m) => (m.score == null ? null : Number(m.score)),
   };
   const diffGetters = {
@@ -815,6 +824,11 @@ function InvoiceStockDialog({ invoice, onClose }) {
     partNo: (e) => partNumberOf(e.part),
     description: (e) => partDescriptionOf(e.part),
     qty: (e) => Number(e.quantityReceived),
+    price: (e) => entryPriceOf(e),
+    amount: (e) => {
+      const pr = entryPriceOf(e);
+      return pr == null ? null : pr * (Number(e.quantityReceived) || 0);
+    },
     type: (e) => e.matchType,
     batch: (e) => e.batchCode,
     bookedOn: (e) => (e.createdAt ? new Date(e.createdAt).getTime() : null),
@@ -1028,7 +1042,7 @@ function InvoiceStockDialog({ invoice, onClose }) {
                         <SortableHead label="Inv. qty" sortKey="invQty" sort={matchedSort.sort} onSort={matchedSort.toggle} align="right" />
                         <SortableHead label="Ent. qty" sortKey="entQty" sort={matchedSort.sort} onSort={matchedSort.toggle} align="right" />
                         <SortableHead label="Inv. price" sortKey="invPrice" sort={matchedSort.sort} onSort={matchedSort.toggle} align="right" />
-                        <SortableHead label="Reg. price" sortKey="regPrice" sort={matchedSort.sort} onSort={matchedSort.toggle} align="right" />
+                        <SortableHead label="Ent. price" sortKey="regPrice" sort={matchedSort.sort} onSort={matchedSort.toggle} align="right" />
                         <SortableHead label="Score" sortKey="score" sort={matchedSort.sort} onSort={matchedSort.toggle} align="right" />
                       </TableRow>
                     </TableHeader>
@@ -1049,7 +1063,7 @@ function InvoiceStockDialog({ invoice, onClose }) {
                             const entQty = m.stockEntry.quantityReceived;
                             const qtyMismatch = invQty != null && invQty !== entQty;
                             const invPrice = m.invoiceLine.unitPrice;
-                            const partPrice = m.stockEntry.part?.price;
+                            const partPrice = entryPriceOf(m.stockEntry);
                             const priceMismatch =
                               invPrice != null && partPrice != null && Number(invPrice) !== Number(partPrice);
                             return (
@@ -1179,18 +1193,22 @@ function InvoiceStockDialog({ invoice, onClose }) {
                 ) : (
                   <Table className="table-fixed">
                     <colgroup>
-                      <col style={{ width: "18%" }} />
-                      <col style={{ width: "32%" }} />
-                      <col style={{ width: "8%" }} />
                       <col style={{ width: "14%" }} />
-                      <col style={{ width: "14%" }} />
-                      <col style={{ width: "14%" }} />
+                      <col style={{ width: "22%" }} />
+                      <col style={{ width: "7%" }} />
+                      <col style={{ width: "11%" }} />
+                      <col style={{ width: "12%" }} />
+                      <col style={{ width: "11%" }} />
+                      <col style={{ width: "11%" }} />
+                      <col style={{ width: "12%" }} />
                     </colgroup>
                     <TableHeader className="[&_th]:[overflow-wrap:anywhere]">
                       <TableRow>
                         <SortableHead label="Part no." sortKey="partNo" sort={entriesSort.sort} onSort={entriesSort.toggle} />
                         <SortableHead label="Description" sortKey="description" sort={entriesSort.sort} onSort={entriesSort.toggle} />
                         <SortableHead label="Qty" sortKey="qty" sort={entriesSort.sort} onSort={entriesSort.toggle} align="right" />
+                        <SortableHead label="Price" sortKey="price" sort={entriesSort.sort} onSort={entriesSort.toggle} align="right" />
+                        <SortableHead label="Amount" sortKey="amount" sort={entriesSort.sort} onSort={entriesSort.toggle} align="right" />
                         <SortableHead label="Type" sortKey="type" sort={entriesSort.sort} onSort={entriesSort.toggle} />
                         <SortableHead label="Batch" sortKey="batch" sort={entriesSort.sort} onSort={entriesSort.toggle} />
                         <SortableHead label="Booked on" sortKey="bookedOn" sort={entriesSort.sort} onSort={entriesSort.toggle} />
@@ -1209,6 +1227,21 @@ function InvoiceStockDialog({ invoice, onClose }) {
                           </TableCell>
                           <TableCell>{partDescriptionOf(e.part)}</TableCell>
                           <TableCell className="text-right">{e.quantityReceived}</TableCell>
+                          <TableCell className="text-right">
+                            {entryPriceOf(e) == null ? (
+                              <span className="text-muted-foreground">—</span>
+                            ) : (
+                              <>
+                                ₹{fmtEntryMoney(entryPriceOf(e))}
+                                {e.unit ? <span className="text-xs text-muted-foreground"> /{e.unit}</span> : null}
+                              </>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right font-medium">
+                            {entryPriceOf(e) == null
+                              ? "—"
+                              : `₹${fmtEntryMoney(entryPriceOf(e) * (Number(e.quantityReceived) || 0))}`}
+                          </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
                             {String(e.matchType || "").replace(/_/g, " ")}
                           </TableCell>

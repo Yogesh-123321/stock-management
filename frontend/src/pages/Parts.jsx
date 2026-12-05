@@ -1621,6 +1621,9 @@ function PartDetailsDialog({ partId, onClose, onPartUpdated, initialShowHistory 
  * ------------------------------------------------------------------ */
 function PartHistoryDialog({ part, onClose, onPartChanged }) {
   const navigate = useNavigate();
+  const { can: canDo } = useAuth();
+  // The Issue Kit page is only open to people who can issue or save kits.
+  const canOpenKits = !!(canDo?.("kit.issue") || canDo?.("kit.save"));
   const stockSort = useSort();
   const docSort = useSort();
   const kitSort = useSort();
@@ -2240,7 +2243,40 @@ useEffect(() => {
                                     Inv. no: {e.taxInvoiceNumber}
                                   </span>
                                 ) : null}
-                                {e.taxInvoiceId ? null : (
+                                {!e.taxInvoiceId &&
+                                canOpenKits &&
+                                (e.entryType === "kit_issue" || e.entryType === "kit_revert") &&
+                                (e.issueId || e.reference?.id) ? (
+                                  <button
+                                    type="button"
+                                    className="flex max-w-full items-center gap-1 truncate text-primary hover:underline"
+                                    title="Open the kit this stock was issued in"
+                                    onClick={() =>
+                                      navigate(`/issue-kit?issueId=${e.issueId || e.reference.id}`, {
+                                        // Closing the kit brings the user back to this same
+                                        // part's history.
+                                        state: {
+                                          returnTo: "/parts",
+                                          reopenPartId: part._id,
+                                          reopenHistory: true,
+                                        },
+                                      })
+                                    }
+                                  >
+                                    <ExternalLink className="h-3 w-3 shrink-0" />
+                                    <span className="truncate">
+                                      {e.reference
+                                        ? `${e.reference.type}${
+                                            e.reference.number ? ` #${e.reference.number}` : ""
+                                          }`
+                                        : "Kit issue"}
+                                    </span>
+                                  </button>
+                                ) : null}
+                                {e.taxInvoiceId ||
+                                (canOpenKits &&
+                                  (e.entryType === "kit_issue" || e.entryType === "kit_revert") &&
+                                  (e.issueId || e.reference?.id)) ? null : (
                                   <span
                                     className="block truncate"
                                     title={

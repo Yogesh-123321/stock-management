@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
+import { useSearchParams, useNavigate, useLocation } from "react-router-dom";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -1970,6 +1971,51 @@ function KitsPanel({
   const [revertingWhole, setRevertingWhole] = useState(null);
   const [downloadingId, setDownloadingId] = useState(null);
 
+  // ---- Deep link from Part history: /issue-kit?issueId=<id> opens that kit ----
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const deepIssueId = searchParams.get("issueId");
+  // Where to go back to when the deep-linked kit is closed (e.g. the part's history).
+  const returnStateRef = useRef(location.state?.returnTo ? location.state : null);
+  const openedViaDeepLinkRef = useRef(false);
+
+  useEffect(() => {
+    if (!deepIssueId) return;
+    let cancelled = false;
+    api
+      .get(`/kits/issues/${deepIssueId}`)
+      .then(({ data }) => {
+        if (cancelled) return;
+        openedViaDeepLinkRef.current = true;
+        setTab("issued");
+        setPreviewingIssue(data);
+        // Drop the id from the URL so a refresh doesn't reopen it.
+        setSearchParams({}, { replace: true });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        toast.error(err.response?.data?.message || "Could not open that kit");
+        setSearchParams({}, { replace: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deepIssueId]);
+
+  const closePreview = () => {
+    setPreviewingIssue(null);
+    const back = returnStateRef.current;
+    if (openedViaDeepLinkRef.current && back?.returnTo) {
+      openedViaDeepLinkRef.current = false;
+      returnStateRef.current = null;
+      navigate(back.returnTo, {
+        state: { reopenPartId: back.reopenPartId, reopenHistory: back.reopenHistory },
+      });
+    }
+  };
+
   // ---- Saved kits (drafts) state ----
   const [loadingDrafts, setLoadingDrafts] = useState(true);
   const [drafts, setDrafts] = useState([]);
@@ -2479,7 +2525,7 @@ function KitsPanel({
       {previewingIssue && (
         <KitIssuePreviewDialog
           issue={previewingIssue}
-          onClose={() => setPreviewingIssue(null)}
+          onClose={closePreview}
           onSavePrices={
             canManage || canIssue
               ? async (prices) => {
