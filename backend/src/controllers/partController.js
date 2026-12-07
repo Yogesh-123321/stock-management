@@ -489,6 +489,30 @@ export const getPartHistory = asyncHandler(async (req, res) => {
     }
   }
 
+  // Every time R&D stock is CONSUMED (used up) becomes an "out" line carrying
+  // the mandatory remarks. It is a record only: the units already left main
+  // stock when they were issued to R&D, so it never moves the running balance
+  // (see `counts` below) — it moves the R&D stock figure instead.
+  const rndConsumeMovements = [];
+  for (const issue of part.rndIssues || []) {
+    for (const c of issue.consumptions || []) {
+      rndConsumeMovements.push({
+        _id: c._id,
+        date: c.date || c.createdAt,
+        direction: "out",
+        type: "rnd_consumed",
+        quantity: c.quantity,
+        party: { role: "rnd", id: null, name: issue.personName },
+        reference: { type: "R&D consumed", number: null, id: null },
+        matchType: null,
+        enteredBy: c.consumedBy || issue.personName || null,
+        remarks: c.remarks || null,
+        stockApplied: true,
+        entryType: "rnd_consumption",
+      });
+    }
+  }
+
   // Samples issued to buyers (out) and received back (in). Both are records,
   // not deletable from the ledger — undo a sample by receiving it back.
   const sampleIssuesForPart = await SampleIssue.find({ "lines.part": part._id }).sort({ createdAt: 1 }).lean();
@@ -575,6 +599,7 @@ export const getPartHistory = asyncHandler(async (req, res) => {
     ...kitRevertMovements,
     ...rndMovements,
     ...rndReturnMovements,
+    ...rndConsumeMovements,
     ...sampleMovements,
     ...invoiceDeletionMovements,
   ].filter((m) => Number(m.quantity) > 0);
@@ -586,7 +611,8 @@ export const getPartHistory = asyncHandler(async (req, res) => {
   // doesn't actually have.
   let running = 0;
   const withBalance = movements.map((m) => {
-    const counts = m.type !== "invoice_deleted" && (m.type !== "received" || m.stockApplied);
+    const counts =
+      m.type !== "invoice_deleted" && m.type !== "rnd_consumed" && (m.type !== "received" || m.stockApplied);
     if (counts) {
       running += m.direction === "out" ? -m.quantity : m.quantity;
     }
@@ -607,7 +633,8 @@ export const getPartHistory = asyncHandler(async (req, res) => {
   //                      (everything we hold or are about to hold)
   //   issuedInKits     - already gone out through issued kits
   //   rejected         - failed IQC; held aside, NOT part of expectedTotal
-  //   allInTotal       - expectedTotal + issuedInKits (everything that
+  //   consumedInRnd    - R&D stock marked as consumed (used up)
+  //   allInTotal       - expectedTotal + issuedInKits + consumedInRnd (everything that
   //                      has ever been accounted for, minus rejects)
   const sumQty = (list) => list.reduce((n, e) => n + (Number(e.quantity) || 0), 0);
   const pendingReceipts = receiptMovements.filter((m) => !m.stockApplied);
@@ -622,6 +649,9 @@ export const getPartHistory = asyncHandler(async (req, res) => {
   // Net of anything reverted back to stock.
   const issuedInKits = sumQty(kitMovements) - sumQty(kitRevertMovements);
   const expectedTotal = mainStock + iqcStock + awaitingInvoice + rndStock + sampleStock;
+  // Units used up from R&D stock (consumed) — gone for good, but still part of
+  // what has ever been accounted for.
+  const consumedInRnd = sumQty(rndConsumeMovements);
   const stockSummary = {
     mainStock,
     iqcStock,
@@ -630,8 +660,9 @@ export const getPartHistory = asyncHandler(async (req, res) => {
     sampleStock,
     expectedTotal,
     issuedInKits,
+    consumedInRnd,
     rejected,
-    allInTotal: expectedTotal + issuedInKits,
+    allInTotal: expectedTotal + issuedInKits + consumedInRnd,
     unit: part.unit || "",
   };
 
@@ -755,9 +786,10 @@ export const getRndIssuesByUser = asyncHandler(async (req, res) => {
       }
       const issuedQty = Number(r.quantity) || 0;
       const returnedQty = Number(r.returnedQuantity) || 0;
+      const consumedQty = Number(r.consumedQuantity) || 0;
       group.totalQuantity = r3(group.totalQuantity + issuedQty);
       group.returnedQuantity = r3(group.returnedQuantity + returnedQty);
-      group.outstandingQuantity = r3(group.outstandingQuantity + (issuedQty - returnedQty));
+      group.outstandingQuantity = r3(group.outstandingQuantity + (issuedQty - returnedQty - consumedQty));
       group.issueCount += 1;
       if (!group.lastIssuedAt || new Date(r.date) > new Date(group.lastIssuedAt)) {
         group.lastIssuedAt = r.date;
@@ -770,12 +802,20 @@ export const getRndIssuesByUser = asyncHandler(async (req, res) => {
         unit: p.unit || "",
         quantity: r.quantity,
         returnedQuantity: returnedQty,
-        outstandingQuantity: r3(issuedQty - returnedQty),
+        consumedQuantity: consumedQty,
+        outstandingQuantity: r3(issuedQty - returnedQty - consumedQty),
         returns: (r.returns || []).map((x) => ({
           _id: x._id,
           quantity: x.quantity,
           date: x.date,
           returnedBy: x.returnedBy || "",
+          remarks: x.remarks || "",
+        })),
+        consumptions: (r.consumptions || []).map((x) => ({
+          _id: x._id,
+          quantity: x.quantity,
+          date: x.date,
+          consumedBy: x.consumedBy || "",
           remarks: x.remarks || "",
         })),
         date: r.date,
@@ -844,6 +884,7 @@ export const getMyIssuedStock = asyncHandler(async (req, res) => {
       if (!r.person || String(r.person) !== me) continue;
       const issuedQty = Number(r.quantity) || 0;
       const returnedQty = Number(r.returnedQuantity) || 0;
+      const consumedQty = Number(r.consumedQuantity) || 0;
       issues.push({
         _id: r._id,
         partId: p._id,
@@ -853,12 +894,20 @@ export const getMyIssuedStock = asyncHandler(async (req, res) => {
         unit: p.unit || "",
         quantity: issuedQty,
         returnedQuantity: returnedQty,
-        outstandingQuantity: r3(issuedQty - returnedQty),
+        consumedQuantity: consumedQty,
+        outstandingQuantity: r3(issuedQty - returnedQty - consumedQty),
         returns: (r.returns || []).map((x) => ({
           _id: x._id,
           quantity: x.quantity,
           date: x.date,
           returnedBy: x.returnedBy || "",
+          remarks: x.remarks || "",
+        })),
+        consumptions: (r.consumptions || []).map((x) => ({
+          _id: x._id,
+          quantity: x.quantity,
+          date: x.date,
+          consumedBy: x.consumedBy || "",
           remarks: x.remarks || "",
         })),
         date: r.date,
@@ -894,12 +943,14 @@ export const getMyIssuedStock = asyncHandler(async (req, res) => {
         unit: i.unit,
         issuedQuantity: 0,
         returnedQuantity: 0,
+        consumedQuantity: 0,
         outstandingQuantity: 0,
       };
       byPart.set(key, g);
     }
     g.issuedQuantity = r3(g.issuedQuantity + i.quantity);
     g.returnedQuantity = r3(g.returnedQuantity + i.returnedQuantity);
+    g.consumedQuantity = r3(g.consumedQuantity + i.consumedQuantity);
     g.outstandingQuantity = r3(g.outstandingQuantity + i.outstandingQuantity);
   }
   const partsSummary = [...byPart.values()].sort((a, b) =>
@@ -912,6 +963,7 @@ export const getMyIssuedStock = asyncHandler(async (req, res) => {
       partCount: partsSummary.length,
       issuedQuantity: r3(issues.reduce((n, i) => n + i.quantity, 0)),
       returnedQuantity: r3(issues.reduce((n, i) => n + i.returnedQuantity, 0)),
+      consumedQuantity: r3(issues.reduce((n, i) => n + i.consumedQuantity, 0)),
       outstandingQuantity: r3(issues.reduce((n, i) => n + i.outstandingQuantity, 0)),
     },
     parts: partsSummary,
@@ -941,7 +993,9 @@ export const returnRndStock = asyncHandler(async (req, res) => {
     throw new Error("That R&D issue was not found on this part");
   }
 
-  const outstanding = r3((Number(issue.quantity) || 0) - (Number(issue.returnedQuantity) || 0));
+  const outstanding = r3(
+    (Number(issue.quantity) || 0) - (Number(issue.returnedQuantity) || 0) - (Number(issue.consumedQuantity) || 0)
+  );
   if (outstanding <= 0) {
     res.status(400);
     throw new Error("This R&D issue has already been fully returned");
@@ -1328,8 +1382,13 @@ const PARTS_CSV_FIELDS = [
     label: "R&D stock issued to",
     get: (p) =>
       (p.rndIssues || [])
-        .filter((i) => (Number(i.quantity) || 0) - (Number(i.returnedQuantity) || 0) > 0)
-        .map((i) => `${i.personName} (${r3((Number(i.quantity) || 0) - (Number(i.returnedQuantity) || 0))})`)
+        .filter((i) => (Number(i.quantity) || 0) - (Number(i.returnedQuantity) || 0) - (Number(i.consumedQuantity) || 0) > 0)
+        .map(
+          (i) =>
+            `${i.personName} (${r3(
+              (Number(i.quantity) || 0) - (Number(i.returnedQuantity) || 0) - (Number(i.consumedQuantity) || 0)
+            )})`
+        )
         .filter(Boolean)
         .join(" / "),
   },
@@ -1562,9 +1621,10 @@ function buildActivityTrace(adjustments, diff, firstLogAt, unit) {
   return `Manual stock adjustments in activity log${more}: ${shown}. Net ${net > 0 ? "+" : ""}${fmtQty(net)}${u}. ${verdict}`;
 }
 
-function checkStockMismatch({ main, iqc, awaiting, rnd, sample = 0, appliedIn, kits, rndIssued, seeded = 0, unit }) {
+function checkStockMismatch({ main, iqc, awaiting, rnd, sample = 0, appliedIn, kits, consumed = 0, rndIssued, seeded = 0, unit }) {
   const inward = r3(appliedIn + iqc + awaiting);
-  const outward = r3(kits);
+  // Units used up from R&D stock have left the building just like kit stock.
+  const outward = r3(kits + consumed);
   const seededQty = r3(seeded); // from the stock sheet only
   const recorded = r3(main + iqc + awaiting + rnd + sample);
   const ledger = r3(seededQty + inward - outward);
@@ -1702,7 +1762,7 @@ export const exportStockSummaryXlsx = asyncHandler(async (req, res) => {
     { header: "Rejected (IQC, not counted)", key: "rejected", width: 26 },
     { header: "Seeded / opening stock", key: "seeded", width: 17 },
     { header: "Total inward (received)", key: "inward", width: 20 },
-    { header: "Total outward (kits)", key: "outward", width: 19 },
+    { header: "Total outward (kits + consumed)", key: "outward", width: 19 },
     { header: "Seeded + Inward - Outward", key: "ledger", width: 20 },
     { header: "Difference (Total - (Seeded + Inward - Outward))", key: "diff", width: 26 },
     { header: "Stock check", key: "status", width: 14 },
@@ -1728,9 +1788,12 @@ export const exportStockSummaryXlsx = asyncHandler(async (req, res) => {
     const sample = p.sampleStock || 0;
     const kits = kitByPart.get(String(p._id)) || 0;
     const expected = main + pd.iqc + pd.awaiting + rnd + sample;
-    // Net of anything handed back (returned units are back in main stock).
+    // Net of anything handed back (returned units are back in main stock) and
+    // anything consumed (used up, so no longer in R&D stock either).
+    const consumed = (p.rndIssues || []).reduce((n, e) => n + (Number(e.consumedQuantity) || 0), 0);
     const rndIssued = (p.rndIssues || []).reduce(
-      (n, e) => n + (Number(e.quantity) || 0) - (Number(e.returnedQuantity) || 0),
+      (n, e) =>
+        n + (Number(e.quantity) || 0) - (Number(e.returnedQuantity) || 0) - (Number(e.consumedQuantity) || 0),
       0
     );
     const chk = checkStockMismatch({
@@ -1741,6 +1804,7 @@ export const exportStockSummaryXlsx = asyncHandler(async (req, res) => {
       sample,
       appliedIn: pd.applied,
       kits,
+      consumed,
       rndIssued,
       seeded: seededSheet[p.ttUniquePartNumber] || 0,
       unit: p.unit || "",

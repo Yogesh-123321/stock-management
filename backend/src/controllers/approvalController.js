@@ -1,13 +1,14 @@
 import { isAdminRole } from "../config/permissions.js";
 import mongoose from "mongoose";
 import ApprovalRequest from "../models/ApprovalRequest.js";
-import { notifyApprovers, notifyRequester } from "../utils/notify.js";
+import { notifyApprovers, notifyRequester, notifyUsers } from "../utils/notify.js";
 import { effectivePermissions } from "../config/permissions.js";
 import { mirrorGeneratedPoToReceiving } from "./poGeneratorController.js";
 import { applyPartyDecision, backfillPartyApprovals } from "../utils/partyApproval.js";
 import PurchaseOrderGen from "../models/PurchaseOrderGen.js";
 import ProformaInvoiceGen from "../models/ProformaInvoiceGen.js";
 import TaxInvoiceGen from "../models/TaxInvoiceGen.js";
+import { applyStockRequest, STOCK_REQUEST_TYPES } from "../utils/issuedStockRequests.js";
 
 const ENTITY = {
   po: { label: "Purchase order", permission: "po.approve", model: "PurchaseOrderGen", link: "/approvals" },
@@ -15,10 +16,31 @@ const ENTITY = {
   taxinvoice: { label: "Tax invoice", permission: "taxinvoice.approve", model: "TaxInvoiceGen", link: "/approvals" },
   vendor: { label: "Vendor registration", permission: "vendor.approve", model: "Vendor", link: "/vendors" },
   buyer: { label: "Buyer registration", permission: "buyer.approve", model: "Buyer", link: "/buyers" },
+  // Issued-stock requests are raised from "My issued stock" (never through the
+  // generic POST below — `internal`), and decided by the same admin right that
+  // governs parts. `notifyEntity` is the Notification entityType to use.
+  stockreturn: {
+    label: "Stock return",
+    permission: "part.approve",
+    model: "Part",
+    link: "/my-issued-stock",
+    internal: true,
+    notifyEntity: "part",
+  },
+  stocktransfer: {
+    label: "Stock transfer",
+    permission: "part.approve",
+    model: "Part",
+    link: "/my-issued-stock",
+    internal: true,
+    notifyEntity: "part",
+  },
 };
 
 /** Best-effort stamp of the decision onto the source document. */
 async function stampSource(entityType, entityId, status, modelHint, actor, comment) {
+  // Stock return / transfer requests point at an R&D issue line, not a document.
+  if (STOCK_REQUEST_TYPES.includes(entityType)) return;
   // Vendors and buyers keep their decision in `status`, not `approvalStatus`.
   if (entityType === "vendor" || entityType === "buyer") {
     if (status === "pending") return;
@@ -55,7 +77,7 @@ export const createApproval = async (req, res) => {
     } = req.body || {};
 
     const meta = ENTITY[entityType];
-    if (!meta) return res.status(400).json({ message: "Invalid approval type" });
+    if (!meta || meta.internal) return res.status(400).json({ message: "Invalid approval type" });
     if (!entityId || !mongoose.isValidObjectId(entityId))
       return res.status(400).json({ message: "A valid document id is required" });
     if (!title) return res.status(400).json({ message: "A title is required" });
@@ -234,6 +256,18 @@ async function decide(req, res, approved) {
         .status(403)
         .json({ message: `Only an admin can approve or reject a ${meta.label.toLowerCase()}` });
 
+    // Return / transfer requests move real stock, so apply it FIRST: if it
+    // can't be done (stock changed since the request) nothing is saved, the
+    // request stays pending and the admin sees why.
+    let stockResult = null;
+    if (approved && STOCK_REQUEST_TYPES.includes(doc.entityType)) {
+      try {
+        stockResult = await applyStockRequest(doc, req.user);
+      } catch (err) {
+        return res.status(err.status || 400).json({ message: err.message || "Could not move the stock" });
+      }
+    }
+
     doc.status = approved ? "approved" : "rejected";
     doc.reviewedBy = req.user._id;
     doc.reviewRemarks = req.body?.reviewRemarks || "";
@@ -268,10 +302,29 @@ async function decide(req, res, approved) {
         doc.reviewRemarks ? ` — ${doc.reviewRemarks}` : ""
       }`,
       link: meta.link,
-      entityType: doc.entityType,
-      entityId: doc.entityId,
+      entityType: meta.notifyEntity || doc.entityType,
+      entityId: meta.notifyEntity ? doc.payload?.partId || null : doc.entityId,
       approvalRequest: doc._id,
     });
+
+    // The person receiving transferred stock is told it is now theirs.
+    if (stockResult?.to) {
+      try {
+        await notifyUsers([stockResult.to._id], {
+          type: "info",
+          title: "Stock transferred to you",
+          message: `${doc.payload?.fromUserName || "A colleague"} gave you ${doc.payload?.quantity} unit(s) of ${
+            doc.payload?.ttUniquePartNumber
+          } (${doc.payload?.itemDescription}); an admin approved the transfer.`,
+          link: "/my-issued-stock",
+          entityType: "part",
+          entityId: doc.payload?.partId || null,
+          actor: req.user._id,
+        });
+      } catch (err) {
+        console.error("[approvals] transfer receiver notification failed:", err.message);
+      }
+    }
 
     res.json(await doc.populate([
       { path: "requestedBy", select: "name username" },

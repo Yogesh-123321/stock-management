@@ -54,7 +54,9 @@ export async function supplyHintsByPart(partIds) {
     // R&D: who still holds how much.
     const byPerson = new Map();
     for (const iss of p.rndIssues || []) {
-      const left = r3((Number(iss.quantity) || 0) - (Number(iss.returnedQuantity) || 0));
+      const left = r3(
+        (Number(iss.quantity) || 0) - (Number(iss.returnedQuantity) || 0) - (Number(iss.consumedQuantity) || 0)
+      );
       if (left <= 0) continue;
       const key = iss.person ? String(iss.person) : `name:${iss.personName}`;
       const cur = byPerson.get(key) || { name: iss.personName || "Unknown", quantity: 0 };

@@ -67,6 +67,18 @@ const rndReturnEntrySchema = new mongoose.Schema(
   { timestamps: { createdAt: "date", updatedAt: false } }
 );
 
+// One entry per time (part of) an R&D issue is CONSUMED — used up in the
+// work, so it leaves rndStock and does NOT go back to main stock. Remarks are
+// mandatory (enforced in issuedStockRequestController.js#consumeIssuedStock).
+const rndConsumeEntrySchema = new mongoose.Schema(
+  {
+    quantity: { type: Number, required: true, min: 0 },
+    consumedBy: { type: String, trim: true, default: "" },
+    remarks: { type: String, trim: true, required: true },
+  },
+  { timestamps: { createdAt: "date", updatedAt: false } }
+);
+
 const rndIssueEntrySchema = new mongoose.Schema(
   {
     person: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
@@ -75,9 +87,13 @@ const rndIssueEntrySchema = new mongoose.Schema(
     issuedBy: { type: String, trim: true, default: "" },
     remarks: { type: String, trim: true, default: "" },
     // Total handed back so far (sum of `returns`). Still held by the person
-    // = quantity - returnedQuantity.
+    // = quantity - returnedQuantity - consumedQuantity.
     returnedQuantity: { type: Number, default: 0, min: 0 },
     returns: { type: [rndReturnEntrySchema], default: [] },
+    // Total used up so far (sum of `consumptions`). Still held by the person
+    // = quantity - returnedQuantity - consumedQuantity.
+    consumedQuantity: { type: Number, default: 0, min: 0 },
+    consumptions: { type: [rndConsumeEntrySchema], default: [] },
   },
   { timestamps: { createdAt: "date", updatedAt: false } }
 );

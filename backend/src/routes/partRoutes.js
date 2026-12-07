@@ -26,6 +26,12 @@ import {
   getPartsCsvFields,
 } from "../controllers/partController.js";
 import { updatePart } from "../controllers/partAdminController.js";
+import {
+  createIssuedStockRequest,
+  consumeIssuedStock,
+  listMyIssuedStockRequests,
+  listTransferRecipients,
+} from "../controllers/issuedStockRequestController.js";
 import { protect, requirePermission } from "../middleware/auth.js";
 import { uploadPartDoc } from "../middleware/upload.js";
 
@@ -44,6 +50,14 @@ router.get("/duplicate-criteria", getDuplicateCriteria);
 router.get("/count", getPartsCount);
 // Any signed-in user: only what has been issued to THEM (scoped to req.user).
 router.get("/my-issued-stock", protect, getMyIssuedStock);
+// Return my issued stock / give it to someone else — raised by the holder,
+// moves nothing until an admin approves it on the Approvals page. Declared
+// before "/:id" routes like the rest of this block.
+router.get("/my-issued-stock/requests", protect, listMyIssuedStockRequests);
+router.get("/my-issued-stock/recipients", protect, listTransferRecipients);
+router.post("/my-issued-stock/requests", protect, createIssuedStockRequest);
+// Mark issued stock as (partly) consumed — remarks mandatory, shows in stock history.
+router.post("/my-issued-stock/consume", protect, consumeIssuedStock);
 // The all-users R&D ledger is the admin's view — it used to be open to every
 // signed-in user, which exposed everyone's holdings. Admin only now.
 router.get("/rnd-issues-by-user", protect, requirePermission("part.approve"), getRndIssuesByUser);

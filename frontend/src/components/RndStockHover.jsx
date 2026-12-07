@@ -96,10 +96,15 @@ export default function RndStockHover({ issues, children }) {
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium truncate">{it.personName}</span>
                       <span className="font-mono-tech text-xs text-muted-foreground shrink-0">
-                        {fmtQty((Number(it.quantity) || 0) - (Number(it.returnedQuantity) || 0))}
+                        {fmtQty((Number(it.quantity) || 0) - (Number(it.returnedQuantity) || 0) - (Number(it.consumedQuantity) || 0))}
                         {Number(it.returnedQuantity) > 0 && (
                           <span className="ml-1 text-[10px] text-emerald-600">
                             ({fmtQty(it.returnedQuantity)} of {fmtQty(it.quantity)} returned)
+                          </span>
+                        )}
+                        {Number(it.consumedQuantity) > 0 && (
+                          <span className="ml-1 text-[10px] text-amber-600">
+                            ({fmtQty(it.consumedQuantity)} consumed)
                           </span>
                         )}
                       </span>

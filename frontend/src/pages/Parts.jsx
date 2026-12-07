@@ -1880,12 +1880,12 @@ useEffect(() => {
                           </div>
                         </div>
                         <div className="rounded border border-border p-2.5">
-                          <div className="text-[11px] text-muted-foreground">All-in incl. issued kits</div>
+                          <div className="text-[11px] text-muted-foreground">All-in incl. kits &amp; consumed</div>
                           <div className="font-mono-tech text-lg font-semibold">
                             {fmtQty(data.stockSummary.allInTotal)}
                           </div>
                           <div className="text-[10px] text-muted-foreground">
-                            Expected total + already issued in kits
+                            Expected total + issued in kits + consumed
                           </div>
                         </div>
                         <div className="rounded border border-border p-2.5">
@@ -1896,13 +1896,14 @@ useEffect(() => {
                           <div className="text-[10px] text-muted-foreground">Cleared IQC</div>
                         </div>
                       </div>
-                      <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
+                      <div className="grid grid-cols-2 gap-3 md:grid-cols-7">
                         {[
                           { label: "In IQC stock", value: data.stockSummary.iqcStock, hint: "Awaiting inspection" },
                           { label: "Awaiting invoice", value: data.stockSummary.awaitingInvoice, hint: "Tax invoice not in yet" },
                           { label: "R&D stock", value: data.stockSummary.rndStock, hint: "Set aside for R&D" },
                           { label: "Issued samples", value: data.stockSummary.sampleStock, hint: "Out with buyers" },
                           { label: "Issued in kits", value: data.stockSummary.issuedInKits, hint: "Already sent out" },
+                          { label: "Consumed (R&D)", value: data.stockSummary.consumedInRnd || 0, hint: "Used up" },
                           { label: "Rejected (IQC)", value: data.stockSummary.rejected, hint: "Not counted in total" },
                         ].map((c) => (
                           <div key={c.label} className="rounded border border-border p-2.5">
@@ -2183,6 +2184,14 @@ useEffect(() => {
                                   {e.type === "rnd_returned" && (
                                     <Badge variant="success" title="Returned from R&D stock back into main stock">
                                       Returned from R&amp;D
+                                    </Badge>
+                                  )}
+                                  {e.type === "rnd_consumed" && (
+                                    <Badge
+                                      variant="warning"
+                                      title="Used up from R&D stock — does not change the main stock balance"
+                                    >
+                                      Consumed in R&amp;D
                                     </Badge>
                                   )}
                                   {e.type === "kit_reverted" && (

@@ -222,6 +222,11 @@ export default function IssueRndStockPanel({ onIssued }) {
                               {it.returnedQuantity} returned
                             </span>
                           )}
+                          {Number(it.consumedQuantity) > 0 && (
+                            <span className="block text-[10px] text-amber-600">
+                              {it.consumedQuantity} consumed
+                            </span>
+                          )}
                         </span>
                       </li>
                     ))}
@@ -420,6 +425,9 @@ function RndIssueHistoryByUser({ reloadKey, onReturned }) {
                                   <div className="flex flex-col items-start gap-1">
                                     {it.returnedQuantity > 0 && (
                                       <span className="text-emerald-600">{it.returnedQuantity} returned</span>
+                                    )}
+                                    {it.consumedQuantity > 0 && (
+                                      <span className="text-amber-600">{it.consumedQuantity} consumed</span>
                                     )}
                                     <Button
                                       type="button"

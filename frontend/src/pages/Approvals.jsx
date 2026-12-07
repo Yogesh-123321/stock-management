@@ -40,7 +40,14 @@ const TYPES = [
   { key: "taxinvoice", label: "Tax invoices" },
   { key: "vendor", label: "Vendors" },
   { key: "buyer", label: "Buyers" },
+  { key: "stockreturn", label: "Stock returns" },
+  { key: "stocktransfer", label: "Stock transfers" },
 ];
+
+// Issued-stock requests are not documents — they carry their own details and
+// are decided with the admin-only part right.
+const STOCK_TYPES = ["stockreturn", "stocktransfer"];
+const TYPE_LABEL = { ...APPROVAL_LABEL, stockreturn: "Stock return", stocktransfer: "Stock transfer" };
 
 const STATUS_TONE = {
   pending: "bg-amber-100 text-amber-800",
@@ -53,7 +60,7 @@ const fmtAmount = (n) =>
 
 // How each sortable column turns a row into a comparable value.
 const SORT_VALUE = {
-  type: (r) => APPROVAL_LABEL[r.entityType] || r.entityType || "",
+  type: (r) => TYPE_LABEL[r.entityType] || r.entityType || "",
   document: (r) => String(r.title || "").toLowerCase(),
   raisedBy: (r) => String(r.requestedBy?.name || "").toLowerCase(),
   date: (r) => new Date(r.createdAt).getTime() || 0,
@@ -135,7 +142,7 @@ export default function Approvals() {
   const decide = async (row, action) => {
     // Approving / rejecting is a final decision, so ask first. Both the row
     // buttons and the preview dialog's buttons come through here.
-    const label = (APPROVAL_LABEL[row.entityType] || "request").toLowerCase();
+    const label = (TYPE_LABEL[row.entityType] || "request").toLowerCase();
     const verb = action === "approve" ? "approve" : "reject";
     const ok = window.confirm(
       `Are you sure you want to ${verb} this ${label}${row.title ? ` — ${row.title}` : ""}?`
@@ -158,7 +165,8 @@ export default function Approvals() {
     }
   };
 
-  const mayDecide = (row) => can(`${row.entityType}.approve`);
+  const mayDecide = (row) =>
+    STOCK_TYPES.includes(row.entityType) ? can("part.approve") : can(`${row.entityType}.approve`);
 
   return (
     <div className="space-y-4">
@@ -237,19 +245,33 @@ export default function Approvals() {
                 <TableRow
                   key={row._id}
                   className="cursor-pointer"
-                  onClick={() => setPreviewRow(row)}
+                  onClick={() => !STOCK_TYPES.includes(row.entityType) && setPreviewRow(row)}
                 >
                   <TableCell>
-                    <Badge variant="outline">{APPROVAL_LABEL[row.entityType]}</Badge>
+                    <Badge variant="outline">{TYPE_LABEL[row.entityType]}</Badge>
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-1.5">
                       <p className="font-medium">{row.title}</p>
-                      <Eye className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Click to preview" />
+                      {!STOCK_TYPES.includes(row.entityType) && (
+                        <Eye className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Click to preview" />
+                      )}
                     </div>
+                    {STOCK_TYPES.includes(row.entityType) && (
+                      <div className="mt-0.5 space-y-0.5 text-[11px] text-muted-foreground">
+                        <p>
+                          {row.payload?.itemDescription} · {row.payload?.quantity}
+                          {row.payload?.unit ? ` ${row.payload.unit}` : ""}
+                        </p>
+                        <p>
+                          {row.payload?.fromUserName} → <span className="font-medium text-foreground">{row.payload?.destinationLabel}</span>
+                        </p>
+                        {row.requestRemarks && <p className="italic">Remarks: {row.requestRemarks}</p>}
+                      </div>
+                    )}
                     {/* PO / PI: just the company on the other side (amount has its own
                         column). Vendor / buyer registrations keep their short summary. */}
-                    {row.details?.party ? (
+                    {STOCK_TYPES.includes(row.entityType) ? null : row.details?.party ? (
                       <p className="text-[11px] text-muted-foreground">
                         {row.entityType === "pi" || row.entityType === "taxinvoice" ? "To" : "From"}: {row.details.party}
                       </p>

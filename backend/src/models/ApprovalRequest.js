@@ -1,7 +1,8 @@
 import mongoose from "mongoose";
 
 /**
- * Generic approval envelope used for PO, PI, vendor and buyer registrations.
+ * Generic approval envelope used for PO, PI, vendor and buyer registrations,
+ * and for issued-stock return / transfer requests (stockreturn / stocktransfer).
  * (New part numbers keep their richer PartApprovalRequest model, but they also
  * push notifications through the same helpers.)
  */
@@ -9,7 +10,7 @@ const approvalRequestSchema = new mongoose.Schema(
   {
     entityType: {
       type: String,
-      enum: ["po", "pi", "taxinvoice", "vendor", "buyer"],
+      enum: ["po", "pi", "taxinvoice", "vendor", "buyer", "stockreturn", "stocktransfer"],
       required: true,
       index: true,
     },
