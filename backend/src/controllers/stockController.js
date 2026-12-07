@@ -3,10 +3,23 @@ import StockEntry from "../models/StockEntry.js";
 import PurchaseOrder from "../models/PurchaseOrder.js";
 import Part from "../models/Part.js";
 import PartApprovalRequest from "../models/PartApprovalRequest.js";
-import { bookExistingPart, bookNewPart, BookingError } from "../utils/stockBooking.js";
+import { bookExistingPart, bookNewPart, BookingError, assertCanBookPart } from "../utils/stockBooking.js";
 import { notifyApprovers } from "../utils/notify.js";
 import { allocateReturn, chainEntries } from "../utils/kitReturn.js";
 import KitIssue from "../models/KitIssue.js";
+
+// Parts flagged "admin only" (Part.adminOnlyStockEntry) can only have their stock
+// entries changed by an admin. Sets the response status and throws if not allowed.
+async function guardAdminOnlyPart(req, res, partId) {
+  if (!partId) return;
+  const part = await Part.findById(partId).select("ttUniquePartNumber adminOnlyStockEntry");
+  try {
+    assertCanBookPart(part, req.user);
+  } catch (err) {
+    res.status(err.status || 403);
+    throw err;
+  }
+}
 
 // GET /api/stock-entries?purchaseOrder=&vendor=&part=&receivingSession=
 export const getStockEntries = asyncHandler(async (req, res) => {
@@ -113,6 +126,7 @@ export const createStockEntry = asyncHandler(async (req, res) => {
         existingPartId,
         unit,
         price,
+        actor: req.user,
       });
     } else if (matchType === "new_part_number" || matchType === "alternate_part") {
       // The part itself was already created in the master when the request
@@ -135,6 +149,7 @@ export const createStockEntry = asyncHandler(async (req, res) => {
         approvedRequest,
         unit,
         price,
+        actor: req.user,
       });
     } else {
       res.status(400);
@@ -176,6 +191,7 @@ export const updateStockEntry = asyncHandler(async (req, res) => {
     res.status(404);
     throw new Error("Stock entry not found");
   }
+  await guardAdminOnlyPart(req, res, entry.part);
 
   // A line of unused kit parts coming back can't be raised past what the kit(s)
   // it is booked against actually issued (less what has already come back).
@@ -230,6 +246,7 @@ export const deleteStockEntry = asyncHandler(async (req, res) => {
     res.status(404);
     throw new Error("Stock entry not found");
   }
+  await guardAdminOnlyPart(req, res, entry.part);
 
   if (entry.stockApplied && entry.part) {
     const partDoc = await Part.findById(entry.part);

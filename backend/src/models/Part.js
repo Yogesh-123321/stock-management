@@ -141,6 +141,13 @@ const partSchema = new mongoose.Schema(
     lastEditedBy: { type: String, trim: true, default: "" },
     lastEditedAt: { type: Date, default: null },
 
+    // When true, only an admin / super admin may book stock IN for this part
+    // (receiving, bulk import, kit-return inward lines, IQC add-line, manual
+    // stock correction, editing / deleting its stock entries). Everyone else
+    // is refused — see assertCanBookPart in utils/stockBooking.js. Toggled
+    // from the Parts master edit popup (admin only).
+    adminOnlyStockEntry: { type: Boolean, default: false },
+
     quantityInStock: { type: Number, default: 0, min: 0 },
 
     // Stock pulled out of quantityInStock and set aside for R&D use.

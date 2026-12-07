@@ -16,6 +16,7 @@ import Vendor from "../models/Vendor.js";
 import { buildPartNumber } from "../utils/generatePartNumber.js";
 import { getEmbeddings, cosineSimilarity, EmbeddingError } from "../utils/embeddings.js";
 import { notifyUsers } from "../utils/notify.js";
+import { assertCanBookPart } from "../utils/stockBooking.js";
 
 /*
   Attaches, to each part, how much of it currently sits in SAVED kits — i.e.
@@ -706,6 +707,13 @@ export const adjustPartStock = asyncHandler(async (req, res) => {
     res.status(404);
     throw new Error("Part not found");
   }
+  // Parts marked "admin only" can only have their stock changed by an admin.
+  try {
+    assertCanBookPart(part, req.user);
+  } catch (err) {
+    res.status(err.status || 403);
+    throw err;
+  }
   part.quantityInStock = Math.max(0, part.quantityInStock + Number(quantity));
   await part.save();
   res.json(part);
@@ -809,6 +817,106 @@ export const getRndIssuesByUser = asyncHandler(async (req, res) => {
   groups.sort((a, b) => a.personName.localeCompare(b.personName));
 
   res.json(groups);
+});
+
+/*
+  GET /api/parts/my-issued-stock
+  What has been issued TO the signed-in user: every R&D stock issue made
+  against their account (Part.rndIssues[].person), with the quantity, date,
+  who issued it, remarks, how much they have handed back and how much they
+  still hold. Always scoped to req.user — a user can never read anyone else's
+  holdings through this endpoint (admins have the all-users view for that).
+  Optional query: ?search= (part number / description / remarks / issued by)
+  and ?status=holding|returned (default: everything).
+*/
+export const getMyIssuedStock = asyncHandler(async (req, res) => {
+  const search = String(req.query.search || "").trim().toLowerCase();
+  const status = String(req.query.status || "").trim().toLowerCase();
+
+  const parts = await Part.find({ "rndIssues.person": req.user._id })
+    .select("ttUniquePartNumber itemDescription manufacturerPartNumber unit rndIssues")
+    .lean();
+
+  const me = String(req.user._id);
+  let issues = [];
+  for (const p of parts) {
+    for (const r of p.rndIssues || []) {
+      if (!r.person || String(r.person) !== me) continue;
+      const issuedQty = Number(r.quantity) || 0;
+      const returnedQty = Number(r.returnedQuantity) || 0;
+      issues.push({
+        _id: r._id,
+        partId: p._id,
+        ttUniquePartNumber: p.ttUniquePartNumber,
+        itemDescription: p.itemDescription,
+        manufacturerPartNumber: p.manufacturerPartNumber || "",
+        unit: p.unit || "",
+        quantity: issuedQty,
+        returnedQuantity: returnedQty,
+        outstandingQuantity: r3(issuedQty - returnedQty),
+        returns: (r.returns || []).map((x) => ({
+          _id: x._id,
+          quantity: x.quantity,
+          date: x.date,
+          returnedBy: x.returnedBy || "",
+          remarks: x.remarks || "",
+        })),
+        date: r.date,
+        issuedBy: r.issuedBy || "",
+        remarks: r.remarks || "",
+      });
+    }
+  }
+
+  if (search) {
+    issues = issues.filter((i) =>
+      [i.ttUniquePartNumber, i.itemDescription, i.manufacturerPartNumber, i.remarks, i.issuedBy]
+        .join(" ")
+        .toLowerCase()
+        .includes(search)
+    );
+  }
+  if (status === "holding") issues = issues.filter((i) => i.outstandingQuantity > 0);
+  if (status === "returned") issues = issues.filter((i) => i.outstandingQuantity <= 0);
+
+  issues.sort((a, b) => new Date(b.date) - new Date(a.date));
+
+  // Per-part rollup of what the person still holds right now.
+  const byPart = new Map();
+  for (const i of issues) {
+    const key = String(i.partId);
+    let g = byPart.get(key);
+    if (!g) {
+      g = {
+        partId: i.partId,
+        ttUniquePartNumber: i.ttUniquePartNumber,
+        itemDescription: i.itemDescription,
+        unit: i.unit,
+        issuedQuantity: 0,
+        returnedQuantity: 0,
+        outstandingQuantity: 0,
+      };
+      byPart.set(key, g);
+    }
+    g.issuedQuantity = r3(g.issuedQuantity + i.quantity);
+    g.returnedQuantity = r3(g.returnedQuantity + i.returnedQuantity);
+    g.outstandingQuantity = r3(g.outstandingQuantity + i.outstandingQuantity);
+  }
+  const partsSummary = [...byPart.values()].sort((a, b) =>
+    String(a.ttUniquePartNumber).localeCompare(String(b.ttUniquePartNumber))
+  );
+
+  res.json({
+    totals: {
+      issueCount: issues.length,
+      partCount: partsSummary.length,
+      issuedQuantity: r3(issues.reduce((n, i) => n + i.quantity, 0)),
+      returnedQuantity: r3(issues.reduce((n, i) => n + i.returnedQuantity, 0)),
+      outstandingQuantity: r3(issues.reduce((n, i) => n + i.outstandingQuantity, 0)),
+    },
+    parts: partsSummary,
+    issues,
+  });
 });
 
 /*

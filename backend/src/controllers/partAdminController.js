@@ -73,6 +73,15 @@ export const updatePart = async (req, res) => {
     if (payload.itemDescription === "")
       return res.status(400).json({ message: "Description cannot be empty" });
 
+    // "Only an admin can enter stock for this part" flag. Arrives as a string
+    // ("true"/"false") from the multipart form, or a real boolean from JSON.
+    // Only touched when the field is actually sent. (This route is already
+    // admin-only via part.approve.)
+    if (Object.prototype.hasOwnProperty.call(req.body, "adminOnlyStockEntry")) {
+      const raw = req.body.adminOnlyStockEntry;
+      payload.adminOnlyStockEntry = raw === true || String(raw).trim().toLowerCase() === "true";
+    }
+
     // price arrives as a string (multipart form) — cast to a number, or
     // null when cleared, rather than letting an empty string hit the
     // schema's Number field directly.

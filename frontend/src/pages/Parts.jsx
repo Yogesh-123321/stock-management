@@ -67,7 +67,7 @@ const COLUMNS = [
   {
     key: "ttUniquePartNumber",
     label: "TT part number",
-    width: "w-[130px]",
+    width: "w-[12%]",
     align: "left",
     sortValue: (p) => (p.ttUniquePartNumber || "").toLowerCase(),
   },
@@ -85,36 +85,36 @@ const COLUMNS = [
   {
     key: "manufacturerPartNumber",
     label: "Mfr part no.",
-    width: "w-[95px]",
+    width: "w-[10%]",
     align: "left",
     sortValue: (p) => (p.manufacturerPartNumber || "").toLowerCase(),
   },
   {
     key: "category",
     label: "Category",
-    width: "w-[75px]",
+    width: "w-[9%]",
     align: "left",
     sortValue: (p) => (p.category || "").toLowerCase(),
   },
   {
     key: "vendors",
     label: "Vendor(s)",
-    width: "w-[110px]",
+    width: "w-[11%]",
     align: "left",
     sortValue: (p) =>
       (p.vendors && p.vendors.length ? p.vendors[0].companyName : "").toLowerCase(),
   },
   {
     key: "quantityInStock",
-    label: "Stock qty",
-    width: "w-[65px]",
+    label: "Stock",
+    width: "w-[6%]",
     align: "right",
     sortValue: (p) => Number(p.quantityInStock ?? 0),
   },
   {
     key: "totalQtyInKits",
-    label: "Qty in kits",
-    width: "w-[80px]",
+    label: "In kits",
+    width: "w-[7%]",
     align: "right",
     sortValue: (p) => Number(p.totalQtyInKits ?? 0),
   },
@@ -123,15 +123,15 @@ const COLUMNS = [
     // header dropdown (R&D / Rejected / Issued samples), so the real sort value is worked
     // out in the component (see miscValue); this one is only a fallback.
     key: "miscStock",
-    label: "MISC stock",
-    width: "w-[110px]",
+    label: "MISC",
+    width: "w-[10%]",
     align: "right",
     sortValue: (p) => Number(p.rndStock ?? 0),
   },
   {
     key: "isAlternatePart",
-    label: "Alternate?",
-    width: "w-[80px]",
+    label: "Alt?",
+    width: "w-[6%]",
     align: "left",
     sortValue: (p) => (p.isAlternatePart ? 1 : 0),
   },
@@ -1179,6 +1179,7 @@ function EditPartDialog({ part, onClose, onSaved }) {
       base[f.key] = part?.[f.key] ?? "";
     });
     base.isAlternatePart = Boolean(part?.isAlternatePart);
+    base.adminOnlyStockEntry = Boolean(part?.adminOnlyStockEntry);
     base.remarks = part?.remarks ?? "";
     return base;
   });
@@ -1353,6 +1354,22 @@ function EditPartDialog({ part, onClose, onSaved }) {
                 onChange={(e) => set("isAlternatePart", e.target.checked)}
               />
               This is an alternate part
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2 rounded-md border border-border bg-secondary/40 p-2.5 text-sm sm:col-span-2">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-3.5 w-3.5"
+                checked={form.adminOnlyStockEntry}
+                onChange={(e) => set("adminOnlyStockEntry", e.target.checked)}
+              />
+              <span>
+                Only an admin can enter stock for this part
+                <span className="block text-[11px] text-muted-foreground">
+                  When ticked, normal users cannot book received stock, add IQC lines, import, return kit
+                  parts, or correct the stock quantity for this part. Admins are not affected.
+                </span>
+              </span>
             </label>
           </div>
 
@@ -3831,20 +3848,19 @@ export default function Parts() {
           <CardTitle className="text-base font-display">Master part database</CardTitle>
         </CardHeader>
         <CardContent>
-          {/* min-w keeps the Description column from being squeezed to nothing when the
-              window is narrow: the fixed-width columns add up to ~920px, so the table
-              never gets narrower than that + ~240px for Description and the card
-              scrolls sideways instead. */}
-          <Table className={`table-fixed w-full ${isApprover ? "min-w-[1170px]" : "min-w-[1060px]"}`}>
+          {/* Column widths are percentages (see COLUMNS) with no min-width, so the table
+              always fits the card — no horizontal scrollbar. Every row stays on ONE line:
+              text that doesn't fit is cut with "…" (full text on hover). */}
+          <Table className="table-fixed w-full [&_th]:px-1.5 [&_td]:px-1.5">
             <TableHeader>
               <TableRow>
-                <TableHead className="w-[56px] text-left select-none">S.No</TableHead>
+                <TableHead className="w-[4%] text-left select-none whitespace-nowrap">S.No</TableHead>
                 {COLUMNS.map((col) => (
                   <TableHead
                     key={col.key}
                     className={`${col.width} ${
                       col.align === "right" ? "text-right" : "text-left"
-                    } select-none`}
+                    } select-none whitespace-nowrap`}
                   >
                     {col.key === "miscStock" ? (
                       <MiscStockMenu
@@ -3868,7 +3884,7 @@ export default function Parts() {
                     )}
                   </TableHead>
                 ))}
-                {isApprover && <TableHead className="w-[110px] text-right">Actions</TableHead>}
+                {isApprover && <TableHead className="w-[8%] text-right">Actions</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -3932,7 +3948,9 @@ export default function Parts() {
                     >
                       {p.manufacturerPartNumber || "—"}
                     </TableCell>
-                    <TableCell className="align-top py-1 text-muted-foreground">{p.category}</TableCell>
+                    <TableCell className="align-top truncate py-1 text-muted-foreground" title={p.category}>
+                      {p.category}
+                    </TableCell>
                     <TableCell
                       className="align-top truncate py-1"
                       title={p.vendors?.map((v) => v.companyName).join(" / ")}
@@ -3997,7 +4015,7 @@ export default function Parts() {
                     {isApprover && (
                       <TableCell className="align-top py-1 text-right">
                         <div
-                          className="flex justify-end gap-1.5"
+                          className="flex justify-end gap-1"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <Button

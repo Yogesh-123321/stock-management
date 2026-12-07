@@ -375,6 +375,7 @@ export const commitStockImport = asyncHandler(async (req, res) => {
           existingPartId: row.existingPartId,
           unit: rowUnit,
           price: rowPrice,
+          actor: req.user,
         });
         createdEntries.push(entry);
         continue;

@@ -13,6 +13,7 @@ import {
   issueRndStock,
   returnRndStock,
   getRndIssuesByUser,
+  getMyIssuedStock,
   getDuplicateParts,
   getDuplicateCriteria,
   deletePart,
@@ -41,7 +42,11 @@ const partDocFields = uploadPartDoc.fields([
 router.get("/duplicates", getDuplicateParts);
 router.get("/duplicate-criteria", getDuplicateCriteria);
 router.get("/count", getPartsCount);
-router.get("/rnd-issues-by-user", protect, getRndIssuesByUser);
+// Any signed-in user: only what has been issued to THEM (scoped to req.user).
+router.get("/my-issued-stock", protect, getMyIssuedStock);
+// The all-users R&D ledger is the admin's view — it used to be open to every
+// signed-in user, which exposed everyone's holdings. Admin only now.
+router.get("/rnd-issues-by-user", protect, requirePermission("part.approve"), getRndIssuesByUser);
 
 // CSV export for the "Download parts" button on the Parts master —
 // ADMIN ONLY, same as editing/deleting parts. Declared before "/:id" so

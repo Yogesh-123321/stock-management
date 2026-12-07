@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import api from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { SortableHead, useSort } from "@/components/SortableHead";
 import { fetchReceivedTotal } from "@/lib/receivedTotal";
 import ExcelImportPanel from "@/pages/receive/ExcelImportPanel";
@@ -17,6 +18,7 @@ import CategorySelect from "@/components/CategorySelect";
 import FieldError from "@/components/FieldError";
 import { useFormValidation } from "@/lib/useFormValidation";
 import {
+  Lock,
   Search,
   PackageCheck,
   PackagePlus,
@@ -465,6 +467,7 @@ export default function StockEntryStep({
   // invoice upload — stock only goes to IQC once the invoice is uploaded.
   onContinue,
 }) {
+  const { isAdmin } = useAuth();
   // "lookup" -> "matched" | "approved-request" -> "choose-alternate" -> "new-part" -> "lookup"
   const [phase, setPhase] = useState("lookup");
   const [quantityReceived, setQuantityReceived] = useState("");
@@ -794,8 +797,16 @@ export default function StockEntryStep({
     }
   };
 
+  // A part flagged "admin only" can only have stock entered by an admin
+  // (the server enforces this too — this just says so up front).
+  const matchedLocked = Boolean(matchedPart?.adminOnlyStockEntry) && !isAdmin;
+
   const handleConfirmExisting = (e) => {
     e.preventDefault();
+    if (matchedLocked) {
+      toast.error("Only an admin can enter stock for this part");
+      return;
+    }
     if (!vQty.validateAll({ quantityReceived, unit: entryUnit, entryPrice, remarks })) {
       toast.error("Fix the highlighted field before continuing");
       return;
@@ -1036,6 +1047,11 @@ export default function StockEntryStep({
                                 {p.ttUniquePartNumber}
                               </span>
                               {p.isAlternatePart && <Badge variant="secondary">Alternate</Badge>}
+                              {p.adminOnlyStockEntry && (
+                                <Badge variant="warning">
+                                  <Lock className="h-3 w-3" /> Admin only
+                                </Badge>
+                              )}
                             </span>
                             <span className="block truncate text-muted-foreground mt-0.5">{p.itemDescription}</span>
                             {p.manufacturerPartNumber && (
@@ -1207,6 +1223,15 @@ export default function StockEntryStep({
                   </p>
                 </div>
               </div>
+              {matchedLocked && (
+                <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
+                  <Lock className="h-4 w-4 mt-0.5 shrink-0" />
+                  <p>
+                    This part is marked <b>admin only</b> — only an admin can enter stock for it. Ask an
+                    admin to book this line, or pick a different part.
+                  </p>
+                </div>
+              )}
               {newPart.itemDescription &&
                 newPart.itemDescription.trim().toLowerCase() !== matchedPart.itemDescription.trim().toLowerCase() && (
                   <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
@@ -1299,7 +1324,7 @@ export default function StockEntryStep({
                 <RotateCcw className="h-4 w-4 mr-2" />
                 Not this part
               </Button>
-              <Button type="submit" disabled={submitting}>
+              <Button type="submit" disabled={submitting || matchedLocked}>
                 {submitting ? "Saving..." : "Add to stock"}
               </Button>
             </CardFooter>

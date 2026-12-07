@@ -10,6 +10,7 @@ import StockEntry from "../models/StockEntry.js";
 import Part from "../models/Part.js";
 import PurchaseOrder from "../models/PurchaseOrder.js";
 import { buildPartNumber } from "./generatePartNumber.js";
+import { isAdminRole } from "../config/permissions.js";
 
 class BookingError extends Error {
   constructor(message, status = 400) {
@@ -18,6 +19,21 @@ class BookingError extends Error {
   }
 }
 export { BookingError };
+
+/**
+ * Parts flagged `adminOnlyStockEntry` can only have stock entered by an admin
+ * (or super admin). Fails CLOSED: if no `actor` is passed the booking is
+ * refused, so a new caller can never bypass the rule by forgetting to pass it.
+ * Throws a 403 BookingError; returns nothing when the booking is allowed.
+ */
+export function assertCanBookPart(partDoc, actor) {
+  if (!partDoc?.adminOnlyStockEntry) return;
+  if (actor && isAdminRole(actor.role)) return;
+  throw new BookingError(
+    `${partDoc.ttUniquePartNumber} is marked "admin only" — only an admin can enter stock for this part.`,
+    403
+  );
+}
 
 const populateEntry = (entry) =>
   entry.populate([
@@ -70,9 +86,11 @@ export async function bookExistingPart({
   existingPartId,
   unit,
   price,
+  actor,
 }) {
   const partDoc = await Part.findById(existingPartId);
   if (!partDoc) throw new BookingError("Matched part not found", 404);
+  assertCanBookPart(partDoc, actor);
 
   // Same part, possibly a new vendor this time — append (deduped) rather
   // than overwrite, so the parts master shows "VendorA / VendorB". This is
@@ -197,9 +215,11 @@ export async function bookNewPart({
   approvedRequest = null,
   unit,
   price,
+  actor,
 }) {
   let partDoc = approvedRequest?.createdPart ? await Part.findById(approvedRequest.createdPart) : null;
   let alternateOfPart = null;
+  if (partDoc) assertCanBookPart(partDoc, actor);
 
   if (partDoc) {
     if (isAlternate && alternateOfPartId) {

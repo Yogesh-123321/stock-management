@@ -4,6 +4,7 @@ import IqcTemplate from "../models/IqcTemplate.js";
 import Part from "../models/Part.js";
 import TaxInvoice from "../models/TaxInvoice.js";
 import { generateBatchCode } from "../utils/batchCode.js";
+import { assertCanBookPart } from "../utils/stockBooking.js";
 
 const populateEntry = (query) =>
   query.populate([
@@ -435,6 +436,13 @@ export const addIqcLineToInvoice = asyncHandler(async (req, res) => {
   if (!part) {
     res.status(404);
     throw new Error("Part not found");
+  }
+  // Parts marked "admin only" can only have stock entered by an admin.
+  try {
+    assertCanBookPart(part, req.user);
+  } catch (err) {
+    res.status(err.status || 403);
+    throw err;
   }
 
   // Keep the new line in the same receiving session as the rest of this bill.

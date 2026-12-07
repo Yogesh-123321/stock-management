@@ -21,6 +21,7 @@ import {
   Layers,
   Wallet,
   PackageCheck,
+  PackageSearch,
   Truck,
   Receipt,
 } from "lucide-react";
@@ -51,6 +52,7 @@ const navItems = [
     saveOnlyLabel: "Saved kits",
   },
   { to: "/issue-samples", label: "Issue samples", icon: PackageCheck, permission: "sample.issue" },
+  { to: "/my-issued-stock", label: "My issued stock", icon: PackageSearch, permission: null },
   { to: "/part-categories", label: "Part categories", icon: Tags, permission: "part.approve" },
   { to: "/parts", label: "Parts master", icon: Boxes, permission: null },
   { to: "/payments", label: "Payments", icon: Wallet, permission: "payment.pay", badge: "payments" },

@@ -205,7 +205,7 @@ export const bookKitReturn = asyncHandler(async (req, res) => {
   // ---- book ----
   const label = kits.map((k) => k.issueCode || k.kitName).join(", ");
   const enteredBy = req.user?.name || req.user?.username || "";
-  const base = { vendor: session.vendor, purchaseOrder: null, receivingSession: session._id, enteredBy };
+  const base = { vendor: session.vendor, purchaseOrder: null, receivingSession: session._id, enteredBy, actor: req.user };
   const created = [];
 
   try {
