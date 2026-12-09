@@ -812,8 +812,8 @@ export const exportReport = asyncHandler(async (req, res) => {
     const gh = ss.addRow([`By ${label}`, "Invoices", "Total", "Paid", "Unpaid"]);
     gh.font = { bold: true };
     gh.fill = headFill;
-    ss.getColumn("d").width = 18;
-    ss.getColumn("e").width = 18;
+    ss.getColumn("D").width = 18;
+    ss.getColumn("E").width = 18;
     for (const g of groups) ss.addRow([g.key, g.count, g.amount, g.paidAmount, g.unpaidAmount]);
   }
   ss.eachRow((row) => {
