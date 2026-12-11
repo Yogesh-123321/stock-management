@@ -58,6 +58,7 @@ import {
 } from "lucide-react";
 import { fmtQty } from "@/lib/utils";
 import LowStockDot from "@/components/LowStockDot";
+import StockMismatchFlag from "@/components/StockMismatchFlag";
 import { isLowStock, LOW_STOCK_THRESHOLD } from "@/lib/stockLevel";
 
 /**
@@ -1896,8 +1897,9 @@ useEffect(() => {
                           <div className="text-[10px] text-muted-foreground">Cleared IQC</div>
                         </div>
                       </div>
-                      <div className="grid grid-cols-2 gap-3 md:grid-cols-7">
+                      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                         {[
+                          { label: "Seeded qty", value: data.stockSummary.seededQty || 0, hint: "Opening stock from seeding sheet" },
                           { label: "In IQC stock", value: data.stockSummary.iqcStock, hint: "Awaiting inspection" },
                           { label: "Awaiting invoice", value: data.stockSummary.awaitingInvoice, hint: "Tax invoice not in yet" },
                           { label: "R&D stock", value: data.stockSummary.rndStock, hint: "Set aside for R&D" },
@@ -2194,6 +2196,14 @@ useEffect(() => {
                                       Consumed in R&amp;D
                                     </Badge>
                                   )}
+                                  {e.type === "manual_adjustment" && (
+                                    <Badge
+                                      variant="warning"
+                                      title={`Stock was edited by hand by ${e.party?.name || "a user"}`}
+                                    >
+                                      Manual edit
+                                    </Badge>
+                                  )}
                                   {e.type === "kit_reverted" && (
                                     <Badge variant="success" title="Put back into main stock from an issued kit">
                                       Reverted to stock
@@ -2354,7 +2364,8 @@ useEffect(() => {
                                   e.entryType !== "sample_return" &&
                                   e.entryType !== "rnd_issue" &&
                                   e.entryType !== "rnd_return" &&
-                                  e.entryType !== "invoice_deletion" && (
+                                  e.entryType !== "invoice_deletion" &&
+                                  e.entryType !== "manual_adjustment" && (
                                   <Button
                                     type="button"
                                     size="icon"
@@ -2976,6 +2987,8 @@ const ISSUED_SCOPES = [
   { key: "both", label: "Issued: vendors + R&D" },
   { key: "vendor", label: "Issued: vendors only" },
   { key: "rnd", label: "Issued: R&D only" },
+  { key: "mismatch", label: "⚑ Stock mismatch parts" },
+  { key: "seeded", label: "Seeded parts" },
 ];
 
 // Movements the "Complete history" report can include (keys match
@@ -3139,9 +3152,11 @@ function IssuedStockReportDialog({ onClose }) {
     };
   }, []);
 
+  const isSeeded = scope === "seeded";
+  const isMismatch = scope === "mismatch" || isSeeded;
   const isFull = scope === "full";
-  const showVendor = isFull || scope === "vendor" || scope === "both";
-  const showRnd = isFull || scope === "rnd" || scope === "both";
+  const showVendor = !isMismatch && (isFull || scope === "vendor" || scope === "both");
+  const showRnd = !isMismatch && (isFull || scope === "rnd" || scope === "both");
   const toggleType = (key) =>
     setTypes((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
   const selectClass =
@@ -3152,7 +3167,7 @@ function IssuedStockReportDialog({ onClose }) {
       toast.error("“From” date cannot be after “To” date");
       return;
     }
-    if (isFull && types.length === 0) {
+    if (isFull && !isMismatch && types.length === 0) {
       toast.error("Pick at least one movement to include");
       return;
     }
@@ -3167,9 +3182,13 @@ function IssuedStockReportDialog({ onClose }) {
       if (pickedParts.length > 0) params.parts = pickedParts.map((p) => p._id).join(",");
 
       const { data } = await api.get(
-        isFull ? "/parts/export/stock-movement-xlsx" : "/parts/export/issued-stock-xlsx",
+        isMismatch
+          ? "/parts/export/stock-summary-xlsx"
+          : isFull
+            ? "/parts/export/stock-movement-xlsx"
+            : "/parts/export/issued-stock-xlsx",
         {
-          params,
+          params: isSeeded ? { onlySeeded: 1 } : isMismatch ? { onlyMismatch: 1 } : params,
           responseType: "blob",
         }
       );
@@ -3180,7 +3199,7 @@ function IssuedStockReportDialog({ onClose }) {
       );
       const a = document.createElement("a");
       a.href = blobUrl;
-      a.download = `${isFull ? "stock-movement" : "issued-stock-report"}-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      a.download = `${isSeeded ? "seeded-parts" : isMismatch ? "stock-mismatch" : isFull ? "stock-movement" : "issued-stock-report"}-${new Date().toISOString().slice(0, 10)}.xlsx`;
       a.click();
       URL.revokeObjectURL(blobUrl);
       onClose();
@@ -3232,7 +3251,7 @@ function IssuedStockReportDialog({ onClose }) {
                 </div>
               </div>
 
-              {isFull && (
+              {isFull && !isMismatch && (
                 <div className="space-y-1.5">
                   <p className="text-xs font-medium text-muted-foreground">Include these movements</p>
                   <div className="grid grid-cols-1 gap-1 rounded-md border border-border p-2.5">
@@ -3281,6 +3300,14 @@ function IssuedStockReportDialog({ onClose }) {
                 </div>
               )}
 
+              {isMismatch ? (
+                <p className="rounded-md bg-muted/50 p-2.5 text-[11px] text-muted-foreground">
+                  {isSeeded
+                    ? "The Excel file lists every part that was seeded from the stock sheet, with its seeded quantity, current stock figures and stock check."
+                    : "The Excel file lists every part flagged ⚑ in the Parts list (stock does not match its history), with the stock figures, the difference and a remark explaining why."}
+                </p>
+              ) : (
+              <>
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <p className="text-xs font-medium text-muted-foreground">From (optional)</p>
@@ -3298,12 +3325,14 @@ function IssuedStockReportDialog({ onClose }) {
                 </p>
                 <ReportPartPicker selected={pickedParts} onChange={setPickedParts} />
               </div>
+              </>
+              )}
 
-              <p className="rounded-md bg-muted/50 p-2.5 text-[11px] text-muted-foreground">
+              {!isMismatch && <p className="rounded-md bg-muted/50 p-2.5 text-[11px] text-muted-foreground">
                 {isFull
                   ? "The Excel file has a dated movement ledger, a receipts sheet (vendor, PO/PI, tax invoice, batch, IQC result, kits drawn from it) and a part-wise summary. Picking a vendor and/or an R&D person keeps only their movements."
                   : "The Excel file has a line-by-line sheet and a summary sheet (totals per vendor / per person and part) for each of the sections you pick."}
-              </p>
+              </p>}
             </>
           )}
         </div>
@@ -3938,11 +3967,14 @@ export default function Parts() {
                       {idx + 1}
                     </TableCell>
                     <TableCell className="align-top py-1">
-                      <span
-                        className="id-chip block max-w-full truncate"
-                        title={p.ttUniquePartNumber}
-                      >
-                        {p.ttUniquePartNumber}
+                      <span className="flex items-center gap-1">
+                        <span
+                          className="id-chip block max-w-full truncate"
+                          title={p.ttUniquePartNumber}
+                        >
+                          {p.ttUniquePartNumber}
+                        </span>
+                        <StockMismatchFlag part={p} />
                       </span>
                     </TableCell>
                     <TableCell

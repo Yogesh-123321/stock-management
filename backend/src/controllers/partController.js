@@ -161,6 +161,7 @@ export const getParts = asyncHandler(async (req, res) => {
     .sort({ ttUniquePartNumber: 1 })
     .limit(limit);
   const withDemand = await attachKitDemand(parts);
+  await attachStockMismatch(withDemand);
   // Single-term (or empty) searches keep the plain alphabetical order;
   // multi-term searches get re-ordered by how many/which terms matched.
   const ordered = terms.length > 1 ? rankByMatchedTerms(withDemand, terms) : withDemand;
@@ -590,6 +591,44 @@ export const getPartHistory = asyncHandler(async (req, res) => {
     entryType: "invoice_deletion",
   }));
 
+  // Manual stock edits (PATCH /api/parts/:id/stock) — read from the activity
+  // log, so each shows WHO changed the stock, when, and by how much. Edits made
+  // before the activity log existed (or by the workbook import script) were
+  // never logged and cannot appear here.
+  const manualMovements = [];
+  try {
+    const manualLogs = await ActivityLog.find({
+      success: true,
+      method: "PATCH",
+      path: { $regex: `/parts/${part._id}/stock` },
+    })
+      .select("userName userRole meta createdAt")
+      .sort({ createdAt: 1 })
+      .lean();
+    for (const l of manualLogs) {
+      const qty = Number(l.meta?.quantity);
+      if (!Number.isFinite(qty) || qty === 0) continue;
+      manualMovements.push({
+        _id: l._id,
+        date: l.createdAt,
+        direction: qty > 0 ? "in" : "out",
+        type: "manual_adjustment",
+        quantity: Math.abs(qty),
+        party: { role: "user", id: null, name: l.userName || "Unknown user" },
+        reference: { type: "Manual stock edit", number: null, id: null },
+        matchType: null,
+        enteredBy: l.userName || null,
+        remarks: `Stock manually ${qty > 0 ? "increased" : "reduced"} by ${l.userName || "an unknown user"}${
+          l.userRole ? ` (${l.userRole})` : ""
+        }`,
+        stockApplied: true,
+        entryType: "manual_adjustment",
+      });
+    }
+  } catch (err) {
+    console.warn("Part history: activity log not readable —", err.message);
+  }
+
   // Zero-quantity rows (e.g. a kit line where nothing was issued, "-0") carry
   // no information and don't move the balance, so they are left out of the
   // ledger — only movements with a quantity above 0 are shown, in or out.
@@ -602,6 +641,7 @@ export const getPartHistory = asyncHandler(async (req, res) => {
     ...rndConsumeMovements,
     ...sampleMovements,
     ...invoiceDeletionMovements,
+    ...manualMovements,
   ].filter((m) => Number(m.quantity) > 0);
   movements.sort((a, b) => new Date(a.date) - new Date(b.date));
 
@@ -663,6 +703,8 @@ export const getPartHistory = asyncHandler(async (req, res) => {
     consumedInRnd,
     rejected,
     allInTotal: expectedTotal + issuedInKits + consumedInRnd,
+    // Opening stock loaded from the seeding sheet (read-only lookup); 0 = none.
+    seededQty: Number(loadSeededFromSheet()[part.ttUniquePartNumber]) || 0,
     unit: part.unit || "",
   };
 
@@ -1678,6 +1720,94 @@ function checkStockMismatch({ main, iqc, awaiting, rnd, sample = 0, appliedIn, k
   return { seeded: seededQty, inward, outward, ledger, recorded, diff, mismatch, remarks: remarks.join(" ") };
 }
 
+
+/*
+  Stock-vs-history flag for the Parts master list.
+  Same check the Stock report (Excel) uses: the stock the system holds
+  (Main + IQC + Awaiting invoice + R&D + Samples) is compared with
+  Seeded + Inward - Outward from the history. Computed with a few
+  aggregations for the whole list (no per-part history call). Sets, on each
+  plain part object:
+    stockMismatch        - true when the balance does not match the history
+    stockMismatchDiff    - recorded minus expected (+ = extra, - = short)
+    stockMismatchRemark  - plain-language reason (same text as the report)
+*/
+async function attachStockMismatch(parts) {
+  if (!parts.length) return parts;
+  const ids = parts.map((p) => p._id);
+
+  const entryAgg = await StockEntry.aggregate([
+    { $match: { part: { $in: ids } } },
+    {
+      $group: {
+        _id: {
+          part: "$part",
+          bucket: {
+            $switch: {
+              branches: [
+                { case: { $eq: ["$stockApplied", true] }, then: "applied" },
+                { case: { $eq: ["$iqcStatus", "in_iqc_stock"] }, then: "iqc" },
+                { case: { $eq: ["$iqcStatus", "rejected"] }, then: "rejected" },
+              ],
+              default: "awaiting",
+            },
+          },
+        },
+        qty: { $sum: "$quantityReceived" },
+      },
+    },
+  ]);
+  const pending = new Map();
+  for (const r of entryAgg) {
+    if (!r._id.part) continue;
+    const key = String(r._id.part);
+    if (!pending.has(key)) pending.set(key, { applied: 0, iqc: 0, awaiting: 0 });
+    const slot = pending.get(key);
+    if (r._id.bucket in slot) slot[r._id.bucket] = r.qty;
+  }
+
+  const kitAgg = await KitIssue.aggregate([
+    { $unwind: "$lines" },
+    { $match: { "lines.part": { $in: ids } } },
+    { $group: { _id: "$lines.part", qty: { $sum: "$lines.qtyIssued" } } },
+  ]);
+  const kitByPart = new Map(kitAgg.map((k) => [String(k._id), k.qty]));
+
+  for (const p of parts) {
+    const pd = pending.get(String(p._id)) || { applied: 0, iqc: 0, awaiting: 0 };
+    const rndIssues = p.rndIssues || [];
+    const consumed = rndIssues.reduce((n, e) => n + (Number(e.consumedQuantity) || 0), 0);
+    const rndIssued = rndIssues.reduce(
+      (n, e) =>
+        n + (Number(e.quantity) || 0) - (Number(e.returnedQuantity) || 0) - (Number(e.consumedQuantity) || 0),
+      0
+    );
+    const chk = checkStockMismatch({
+      main: p.quantityInStock || 0,
+      iqc: pd.iqc,
+      awaiting: pd.awaiting,
+      rnd: p.rndStock || 0,
+      sample: p.sampleStock || 0,
+      appliedIn: pd.applied,
+      kits: kitByPart.get(String(p._id)) || 0,
+      consumed,
+      rndIssued,
+      // Seeded/opening stock is NOT counted here: the history screen has no
+      // opening balance, so the flag compares stock to the history only.
+      seeded: 0,
+      unit: p.unit || "",
+    });
+    // Flag only when the TOTAL does not tally (what the history's expected
+    // total shows). A pure R&D-log difference, where the total still tallies,
+    // is not flagged here — it stays visible in the Excel stock report.
+    const off = Math.abs(chk.diff) > STOCK_EPS;
+    p.stockMismatch = off;
+    p.stockMismatchDiff = off ? chk.diff : 0;
+    p.stockMismatchRemark = off ? chk.remarks : "";
+  }
+  return parts;
+}
+
 /*
   GET /api/parts/export/stock-summary-xlsx — ADMIN ONLY.
   One Excel sheet with the all-in stock picture of every part (same
@@ -1694,12 +1824,25 @@ function checkStockMismatch({ main, iqc, awaiting, rnd, sample = 0, appliedIn, k
   one history call per part, so it stays fast with thousands of parts.
 */
 export const exportStockSummaryXlsx = asyncHandler(async (req, res) => {
-  const parts = await Part.find({})
+  // ?onlyMismatch=1 -> only the parts flagged "⚑" in the Parts list (stock does
+  // not match the history; seeded stock not counted, same as the flag).
+  const onlyMismatch = ["1", "true"].includes(String(req.query.onlyMismatch || ""));
+  // ?onlySeeded=1 -> only parts that were seeded from the stock sheet.
+  const onlySeeded = ["1", "true"].includes(String(req.query.onlySeeded || ""));
+  let parts = await Part.find({})
     .select(
       "ttUniquePartNumber itemDescription manufacturerPartNumber unit quantityInStock rndStock rndIssues sampleStock"
     )
     .sort({ ttUniquePartNumber: 1 })
     .lean();
+  if (onlyMismatch) {
+    await attachStockMismatch(parts);
+    parts = parts.filter((p) => p.stockMismatch);
+  }
+  if (onlySeeded) {
+    const seededLookup = loadSeededFromSheet();
+    parts = parts.filter((p) => Number(seededLookup[p.ttUniquePartNumber]) > 0);
+  }
 
   // Every received line, bucketed by where it is now. "applied" = already
   // credited to main stock; the rest are still pending, split by IQC state.
@@ -1806,7 +1949,7 @@ export const exportStockSummaryXlsx = asyncHandler(async (req, res) => {
       kits,
       consumed,
       rndIssued,
-      seeded: seededSheet[p.ttUniquePartNumber] || 0,
+      seeded: onlyMismatch ? 0 : seededSheet[p.ttUniquePartNumber] || 0,
       unit: p.unit || "",
     });
     // 0 = red (mismatch), 1 = yellow (OK, seeded), 2 = normal
@@ -1936,7 +2079,7 @@ export const exportStockSummaryXlsx = asyncHandler(async (req, res) => {
     "Content-Type",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
   );
-  res.setHeader("Content-Disposition", `attachment; filename="stock-summary-${stamp}.xlsx"`);
+  res.setHeader("Content-Disposition", `attachment; filename="${onlyMismatch ? "stock-mismatch" : onlySeeded ? "seeded-parts" : "stock-summary"}-${stamp}.xlsx"`);
   await wb.xlsx.write(res);
   res.end();
 });
