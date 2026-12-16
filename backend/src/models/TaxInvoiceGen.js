@@ -19,6 +19,10 @@ const partySchema = new mongoose.Schema(
 
 const itemSchema = new mongoose.Schema(
   {
+    // Set when the line was picked from the parts master (part-number search).
+    // Only linked lines are taken out of stock and show in the part's history.
+    part: { type: mongoose.Schema.Types.ObjectId, ref: "Part", default: null },
+    ttUniquePartNumber: { type: String, trim: true, uppercase: true, default: "" },
     description: { type: String, required: true, trim: true },
     hsnSac: { type: String, trim: true, default: "" },
     quantity: { type: Number, required: true, min: 0 },
@@ -84,6 +88,11 @@ const taxInvoiceGenSchema = new mongoose.Schema(
       index: true,
     },
     closedAt: { type: Date, default: null },
+    // Stock taken out of Part.quantityInStock for the part-linked lines when the
+    // invoice was generated. If the invoice is later rejected the quantity is
+    // put back and stockReversedAt is stamped (see restoreTaxInvoiceStock).
+    stockDeducted: { type: Boolean, default: false },
+    stockReversedAt: { type: Date, default: null },
     createdByUser: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
   },
   { timestamps: true }

@@ -8,6 +8,7 @@ import { applyPartyDecision, backfillPartyApprovals } from "../utils/partyApprov
 import PurchaseOrderGen from "../models/PurchaseOrderGen.js";
 import ProformaInvoiceGen from "../models/ProformaInvoiceGen.js";
 import TaxInvoiceGen from "../models/TaxInvoiceGen.js";
+import { restoreTaxInvoiceStock } from "./taxInvoiceGeneratorController.js";
 import { applyStockRequest, STOCK_REQUEST_TYPES } from "../utils/issuedStockRequests.js";
 
 const ENTITY = {
@@ -282,6 +283,15 @@ async function decide(req, res, approved) {
       req.user,
       doc.reviewRemarks
     );
+
+    // A rejected tax invoice never goes out, so the stock it took is put back.
+    if (!approved && doc.entityType === "taxinvoice") {
+      try {
+        await restoreTaxInvoiceStock(doc.entityId);
+      } catch (err) {
+        console.error(`[approvals] Could not restore stock for rejected tax invoice ${doc.entityId}:`, err.message);
+      }
+    }
 
     // An approved generated PO becomes usable in material receiving.
     if (approved && doc.entityType === "po") {

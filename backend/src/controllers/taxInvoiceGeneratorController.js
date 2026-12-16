@@ -14,6 +14,8 @@ import { stateFromGstin } from "../utils/gstStates.js";
 import { isAdminRole } from "../config/permissions.js";
 import { createDocumentApproval } from "../utils/documentApproval.js";
 import { uploadFileToCloudinary } from "../config/cloudinary.js";
+import Part from "../models/Part.js";
+import mongoose from "mongoose";
 
 const escapeRegex = (s = "") => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -110,6 +112,83 @@ async function tryArchiveInvoicePdf(inv) {
   }
 }
 
+
+/* ---------------------------------------------------------------------------
+   Stock — lines picked from the parts master are taken out of main stock
+   (Part.quantityInStock) the moment the invoice is generated, with atomic
+   conditional updates (never read-modify-write). Anything already moved is
+   rolled back if a later step fails, and a REJECTED invoice puts its stock
+   back (restoreTaxInvoiceStock, called from approvalController.js).
+   The movement shows in the part's stock history (getPartHistory).
+--------------------------------------------------------------------------- */
+const STOCK_EPS = 0.0005;
+const r3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
+
+async function takeFromStock(partId, qty) {
+  const res = await Part.updateOne(
+    { _id: partId, quantityInStock: { $gte: qty - STOCK_EPS } },
+    { $inc: { quantityInStock: -qty } }
+  );
+  if (res.modifiedCount !== 1) return false;
+  // Float dust guard: never leave stock a hair below zero.
+  await Part.updateOne({ _id: partId, quantityInStock: { $lt: 0 } }, { $set: { quantityInStock: 0 } });
+  return true;
+}
+
+const giveBackToStock = (partId, qty) => Part.updateOne({ _id: partId }, { $inc: { quantityInStock: qty } });
+
+// Total quantity per linked part (the same part on two rows is one deduction).
+function stockNeeds(items) {
+  const need = new Map();
+  for (const it of items) {
+    if (!it.part) continue;
+    need.set(String(it.part), r3((need.get(String(it.part)) || 0) + it.quantity));
+  }
+  return need;
+}
+
+/** Puts a rejected invoice's stock back. Safe to call twice. */
+export async function restoreTaxInvoiceStock(invoiceId) {
+  const inv = await TaxInvoiceGen.findOneAndUpdate(
+    { _id: invoiceId, stockDeducted: true, stockReversedAt: null },
+    { $set: { stockReversedAt: new Date() } },
+    { new: true }
+  );
+  if (!inv) return false;
+  for (const [partId, qty] of stockNeeds(inv.items)) await giveBackToStock(partId, qty);
+  return true;
+}
+
+// GET /api/tax-invoice-generator/parts?q=  — part-number search for the item rows
+export async function searchParts(req, res) {
+  try {
+    const q = String(req.query.q ?? req.query.search ?? "").trim();
+    const rx = q ? new RegExp(escapeRegex(q), "i") : null;
+    const filter = rx
+      ? { $or: [{ ttUniquePartNumber: rx }, { manufacturerPartNumber: rx }, { itemDescription: rx }] }
+      : {};
+    const parts = await Part.find(filter)
+      .select("ttUniquePartNumber manufacturerPartNumber itemDescription hsnCode unit price quantityInStock")
+      .sort({ ttUniquePartNumber: 1 })
+      .limit(15)
+      .lean();
+    res.json(
+      parts.map((p) => ({
+        _id: p._id,
+        ttUniquePartNumber: p.ttUniquePartNumber,
+        manufacturerPartNumber: p.manufacturerPartNumber || "",
+        itemDescription: p.itemDescription || "",
+        hsnCode: p.hsnCode || "",
+        unit: p.unit || "",
+        price: p.price ?? null,
+        quantityInStock: p.quantityInStock || 0,
+      }))
+    );
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+}
+
 // GET /api/tax-invoice-generator/parties?q=
 export async function searchParties(req, res) {
   try {
@@ -172,7 +251,9 @@ export async function generateTaxInvoice(req, res) {
       .map((it) => {
         const quantity = Number(it.quantity) || 0;
         const rate = Number(it.rate) || 0;
+        const partId = it.part && mongoose.isValidObjectId(it.part) ? it.part : null;
         return {
+          part: partId,
           description: String(it.description).trim(),
           hsnSac: String(it.hsnSac || "").trim(),
           quantity,
@@ -182,6 +263,26 @@ export async function generateTaxInvoice(req, res) {
         };
       });
     if (!items.length) return res.status(400).json({ message: "At least one item is required" });
+
+    // Lines linked to a part must have enough main stock — checked up front so a
+    // short invoice is refused before anything is saved or moved.
+    const needs = stockNeeds(items);
+    const linkedParts = needs.size ? await Part.find({ _id: { $in: [...needs.keys()] } }) : [];
+    const partById = new Map(linkedParts.map((p) => [String(p._id), p]));
+    const shortages = [];
+    for (const [id, qty] of needs) {
+      const p = partById.get(id);
+      if (!p) return res.status(404).json({ message: "One of the selected parts was not found" });
+      if (qty > (p.quantityInStock || 0) + STOCK_EPS) {
+        shortages.push(`${p.ttUniquePartNumber}: need ${qty}, only ${r3(p.quantityInStock || 0)} in main stock`);
+      }
+    }
+    if (shortages.length) {
+      return res.status(400).json({ message: `Not enough main stock — ${shortages.join("; ")}` });
+    }
+    for (const it of items) {
+      if (it.part) it.ttUniquePartNumber = partById.get(String(it.part))?.ttUniquePartNumber || "";
+    }
 
     // Intra-state (same state code as TISPL) -> CGST+SGST, otherwise IGST.
     // The place of supply follows the buyer (bill to). An explicit choice from the form wins.
@@ -194,7 +295,23 @@ export async function generateTaxInvoice(req, res) {
     const taxAmount = Number(((subTotal * taxRate) / 100).toFixed(2));
     const totalAmount = Number((subTotal + taxAmount).toFixed(2));
 
-    const invoice = await TaxInvoiceGen.create({
+    // Take the stock out, remembering what moved so it can be undone on failure.
+    const moved = [];
+    for (const [id, qty] of needs) {
+      if (!(await takeFromStock(id, qty))) {
+        for (const [pid, q] of moved) await giveBackToStock(pid, q).catch(() => {});
+        const p = await Part.findById(id).select("ttUniquePartNumber quantityInStock");
+        return res.status(400).json({
+          message: `Not enough main stock for ${p?.ttUniquePartNumber || "a part"} (only ${r3(p?.quantityInStock || 0)} left)`,
+        });
+      }
+      moved.push([id, qty]);
+    }
+
+    let invoice;
+    try {
+    invoice = await TaxInvoiceGen.create({
+      stockDeducted: moved.length > 0,
       invoiceNo,
       invoiceDate: validDate(body.invoiceDate) || new Date(),
       irn: text(body.irn),
@@ -229,6 +346,10 @@ export async function generateTaxInvoice(req, res) {
       approvalStatus: isAdminRole(req.user?.role) ? "approved" : "pending",
       createdByUser: req.user?._id,
     });
+    } catch (createErr) {
+      for (const [pid, q] of moved) await giveBackToStock(pid, q).catch(() => {});
+      throw createErr;
+    }
 
     if (!isAdminRole(req.user?.role)) {
       // Non-admin invoices wait for admin sign-off (same flow as the PI generator).
@@ -291,7 +412,7 @@ export async function copyTaxInvoice(req, res) {
     const src = await TaxInvoiceGen.findById(req.params.id).lean();
     if (!src) return res.status(404).json({ message: "Tax invoice not found" });
     const copy = { ...src };
-    ["_id", "createdAt", "updatedAt", "__v", "status", "closedAt", "irn", "ackNo", "ackDate", "eWayBillNo", "approvalStatus", "pdfUrl"].forEach(
+    ["_id", "createdAt", "updatedAt", "__v", "status", "closedAt", "irn", "ackNo", "ackDate", "eWayBillNo", "approvalStatus", "pdfUrl", "stockDeducted", "stockReversedAt"].forEach(
       (k) => delete copy[k]
     );
     copy.invoiceNo = await suggestInvoiceNo(new Date());

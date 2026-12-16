@@ -2,6 +2,7 @@
 import express from "express";
 import {
   searchParties,
+  searchParts,
   nextNumber,
   generateTaxInvoice,
   listTaxInvoices,
@@ -17,6 +18,7 @@ const router = express.Router();
 router.use(protect, requirePermission("taxinvoice.create"));
 
 router.get("/parties", searchParties);
+router.get("/parts", searchParts);
 router.get("/next-no", nextNumber);
 router.get("/", listTaxInvoices);
 router.post("/", generateTaxInvoice);

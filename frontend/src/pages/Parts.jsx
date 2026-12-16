@@ -1905,6 +1905,7 @@ useEffect(() => {
                           { label: "R&D stock", value: data.stockSummary.rndStock, hint: "Set aside for R&D" },
                           { label: "Issued samples", value: data.stockSummary.sampleStock, hint: "Out with buyers" },
                           { label: "Issued in kits", value: data.stockSummary.issuedInKits, hint: "Already sent out" },
+                          { label: "Issued on invoices", value: data.stockSummary.issuedOnInvoices || 0, hint: "Sent out on tax invoices" },
                           { label: "Consumed (R&D)", value: data.stockSummary.consumedInRnd || 0, hint: "Used up" },
                           { label: "Rejected (IQC)", value: data.stockSummary.rejected, hint: "Not counted in total" },
                         ].map((c) => (
@@ -2173,6 +2174,16 @@ useEffect(() => {
                                       Batch {e.batchCode}
                                     </Badge>
                                   )}
+                                  {e.type === "tax_invoice_issued" && (
+                                    <Badge variant="warning" title="Sent out to a buyer on a tax invoice">
+                                      Tax invoice issued
+                                    </Badge>
+                                  )}
+                                  {e.type === "tax_invoice_reversed" && (
+                                    <Badge variant="success" title="The tax invoice was rejected — stock put back into main stock">
+                                      Tax invoice rejected — stock restored
+                                    </Badge>
+                                  )}
                                   {e.type === "sample_issued" && (
                                     <Badge variant="warning" title="Issued to a buyer as a sample — held outside main stock">
                                       Sample issued
@@ -2362,6 +2373,8 @@ useEffect(() => {
                                 {e.entryType !== "kit_revert" &&
                                   e.entryType !== "sample_issue" &&
                                   e.entryType !== "sample_return" &&
+                                  e.entryType !== "tax_invoice_issue" &&
+                                  e.entryType !== "tax_invoice_reversal" &&
                                   e.entryType !== "rnd_issue" &&
                                   e.entryType !== "rnd_return" &&
                                   e.entryType !== "invoice_deletion" &&

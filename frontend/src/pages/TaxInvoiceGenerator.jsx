@@ -14,7 +14,18 @@ import { SortableHead, useSort } from "@/components/SortableHead";
 import TaxInvoicePreview, { DEFAULT_BANK_DETAILS, DEFAULT_DECLARATION } from "@/components/TaxInvoicePreview";
 import { Plus, Trash2, FileText, Download, RotateCcw, Search, Copy, Eye } from "lucide-react";
 
-const emptyItem = () => ({ description: "", hsnSac: "", quantity: "1", unit: "NOS", rate: "" });
+// `part` / `partNumber` / `stock` are set when the row was picked from the parts master —
+// only such rows are taken out of stock when the invoice is generated.
+const emptyItem = () => ({
+  description: "",
+  hsnSac: "",
+  quantity: "1",
+  unit: "NOS",
+  rate: "",
+  part: "",
+  partNumber: "",
+  stock: null,
+});
 const emptyParty = () => ({ name: "", address: "", gstin: "", stateName: "", stateCode: "" });
 
 const todayISO = () => new Date().toISOString().slice(0, 10);
@@ -104,6 +115,107 @@ function StatusBadge({ status }) {
     >
       {closed ? "Paid / closed" : "Open"}
     </span>
+  );
+}
+
+/** Part-number box with live lookup; picking a part fills description, HSN/SAC and unit. */
+function PartPicker({ item, onPick, onClear }) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const [results, setResults] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const boxRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const t = setTimeout(async () => {
+      setLoading(true);
+      try {
+        const { data } = await api.get("/tax-invoice-generator/parts", { params: { q: query.trim() } });
+        setResults(data);
+      } catch {
+        setResults([]);
+      } finally {
+        setLoading(false);
+      }
+    }, 250);
+    return () => clearTimeout(t);
+  }, [query, open]);
+
+  useEffect(() => {
+    const onClick = (e) => {
+      if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onClick);
+    return () => document.removeEventListener("mousedown", onClick);
+  }, []);
+
+  if (item.part) {
+    return (
+      <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+        <span className="min-w-0 truncate">
+          <span className="font-mono-tech font-semibold">{item.partNumber}</span>
+          {item.stock != null && <span className="text-xs"> · {item.stock} in stock — will be deducted</span>}
+        </span>
+        <button type="button" className="text-xs underline shrink-0" onClick={onClear}>
+          unlink
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative" ref={boxRef}>
+      <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+      <Input
+        className="pl-9"
+        value={query}
+        placeholder="Search part number (optional) — fills description & HSN, deducts stock"
+        onFocus={() => setOpen(true)}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setOpen(true);
+        }}
+      />
+      {open && (
+        <div
+          className="keep-white absolute left-0 top-full z-[60] mt-1 w-full rounded-md border border-slate-300 bg-white text-[#0f172a] shadow-xl max-h-64 overflow-y-auto"
+          style={{ backgroundColor: "#ffffff" }}
+        >
+          {loading && <div className="px-3 py-2 text-sm text-[#475569]">Searching…</div>}
+          {!loading && results.length === 0 && (
+            <div className="px-3 py-2 text-sm text-[#475569]">
+              {query.trim() ? "No part matches." : "Type a part number or name."} You can also just type the description
+              below — that line will not touch stock.
+            </div>
+          )}
+          {!loading &&
+            results.map((p) => (
+              <button
+                type="button"
+                key={p._id}
+                onClick={() => {
+                  onPick(p);
+                  setQuery("");
+                  setOpen(false);
+                }}
+                className="keep-white w-full text-left px-3 py-2 bg-white text-[#0f172a] hover:bg-slate-100 flex items-start justify-between gap-3"
+              >
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium truncate font-mono-tech">{p.ttUniquePartNumber}</span>
+                  <span className="block text-xs text-[#475569] truncate">
+                    {p.itemDescription}
+                    {p.hsnCode ? ` · HSN ${p.hsnCode}` : ""}
+                  </span>
+                </span>
+                <span className="text-xs text-[#475569] shrink-0 mt-0.5">
+                  {p.quantityInStock} {p.unit}
+                </span>
+              </button>
+            ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -346,6 +458,26 @@ export default function TaxInvoiceGenerator() {
       return { ...f, items };
     });
   };
+  const pickPart = (i) => (p) =>
+    setForm((f) => {
+      const items = [...f.items];
+      items[i] = {
+        ...items[i],
+        part: p._id,
+        partNumber: p.ttUniquePartNumber,
+        stock: p.quantityInStock,
+        description: p.itemDescription || items[i].description,
+        hsnSac: p.hsnCode || items[i].hsnSac,
+        unit: (p.unit || items[i].unit || "NOS").toUpperCase(),
+      };
+      return { ...f, items };
+    });
+  const clearPart = (i) => () =>
+    setForm((f) => {
+      const items = [...f.items];
+      items[i] = { ...items[i], part: "", partNumber: "", stock: null };
+      return { ...f, items };
+    });
   const addItem = () => setForm((f) => ({ ...f, items: [...f.items, emptyItem()] }));
   const removeItem = (i) =>
     setForm((f) => ({ ...f, items: f.items.length > 1 ? f.items.filter((_, idx) => idx !== i) : f.items }));
@@ -418,6 +550,9 @@ export default function TaxInvoiceGenerator() {
               quantity: String(it.quantity ?? ""),
               unit: it.unit || "NOS",
               rate: String(it.rate ?? ""),
+              part: it.part || "",
+              partNumber: it.ttUniquePartNumber || "",
+              stock: null,
             }))
           : [emptyItem()],
       });
@@ -450,6 +585,15 @@ export default function TaxInvoiceGenerator() {
       return toast.error("Every item needs a description and quantity");
     }
 
+    // Part-linked rows are taken out of stock — warn early when the total is more than is in stock.
+    const asked = {};
+    for (const it of form.items) if (it.part) asked[it.part] = (asked[it.part] || 0) + (Number(it.quantity) || 0);
+    for (const it of form.items) {
+      if (it.part && it.stock != null && asked[it.part] > it.stock) {
+        return toast.error(`${it.partNumber}: only ${it.stock} in stock, but ${asked[it.part]} requested`);
+      }
+    }
+
     setSubmitting(true);
     try {
       const { data } = await api.post("/tax-invoice-generator", {
@@ -465,6 +609,7 @@ export default function TaxInvoiceGenerator() {
           quantity: Number(it.quantity),
           unit: it.unit,
           rate: Number(it.rate) || 0,
+          part: it.part || undefined,
         })),
       });
       setGenerated(data);
@@ -690,7 +835,9 @@ export default function TaxInvoiceGenerator() {
           <CardHeader>
             <CardTitle className="text-base font-display">Items</CardTitle>
             <CardDescription>
-              One row per line item — quantity × rate feeds the totals. Press Enter in a description for extra lines
+              One row per line item — quantity × rate feeds the totals. Search a part number to fill the description and HSN/SAC
+              automatically; those quantities are deducted from stock when the invoice is generated (a rejected invoice puts
+              them back). Rows without a part are not linked to stock. Press Enter in a description for extra lines
               (specifications, serial numbers).
             </CardDescription>
           </CardHeader>
@@ -700,6 +847,10 @@ export default function TaxInvoiceGenerator() {
                 key={i}
                 className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end border-b border-border pb-4 last:border-0 last:pb-0"
               >
+                <div className="space-y-1.5 sm:col-span-12">
+                  <Label>Part number</Label>
+                  <PartPicker item={item} onPick={pickPart(i)} onClear={clearPart(i)} />
+                </div>
                 <div className="space-y-1.5 sm:col-span-4">
                   <Label>Description of goods</Label>
                   <Textarea

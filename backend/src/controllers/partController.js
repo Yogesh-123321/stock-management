@@ -9,6 +9,7 @@ import StockEntry from "../models/StockEntry.js";
 import KitIssue from "../models/KitIssue.js";
 import KitTemplate from "../models/KitTemplate.js";
 import SampleIssue from "../models/SampleIssue.js";
+import TaxInvoiceGen from "../models/TaxInvoiceGen.js";
 import { sampleHoldersByPart } from "../utils/sampleHolders.js";
 import ActivityLog from "../models/ActivityLog.js";
 import User from "../models/User.js";
@@ -560,6 +561,54 @@ export const getPartHistory = asyncHandler(async (req, res) => {
     }
   }
 
+  // Parts sent out on tax invoices generated from the Tax invoice generator
+  // (out), and the stock put back if such an invoice was rejected (in). Both
+  // are records — not deletable from the ledger.
+  const taxInvoiceMovements = [];
+  const generatedInvoices = await TaxInvoiceGen.find({ "items.part": part._id, stockDeducted: true })
+    .select("invoiceNo invoiceDate buyer items createdAt stockReversedAt approvalStatus createdByUser")
+    .populate("createdByUser", "name username")
+    .sort({ createdAt: 1 })
+    .lean();
+  for (const inv of generatedInvoices) {
+    const qty = (inv.items || [])
+      .filter((it) => String(it.part) === String(part._id))
+      .reduce((n, it) => n + (Number(it.quantity) || 0), 0);
+    if (!(qty > 0)) continue;
+    const by = inv.createdByUser?.name || inv.createdByUser?.username || null;
+    const party = inv.buyer?.name ? { role: "buyer", id: null, name: inv.buyer.name } : null;
+    taxInvoiceMovements.push({
+      _id: `${inv._id}-out`,
+      date: inv.createdAt,
+      direction: "out",
+      type: "tax_invoice_issued",
+      quantity: qty,
+      party,
+      reference: { type: "Tax invoice", number: inv.invoiceNo, id: inv._id },
+      matchType: null,
+      enteredBy: by,
+      remarks: `Issued on tax invoice ${inv.invoiceNo}`,
+      stockApplied: true,
+      entryType: "tax_invoice_issue",
+    });
+    if (inv.stockReversedAt) {
+      taxInvoiceMovements.push({
+        _id: `${inv._id}-in`,
+        date: inv.stockReversedAt,
+        direction: "in",
+        type: "tax_invoice_reversed",
+        quantity: qty,
+        party,
+        reference: { type: "Tax invoice (rejected)", number: inv.invoiceNo, id: inv._id },
+        matchType: null,
+        enteredBy: null,
+        remarks: `Tax invoice ${inv.invoiceNo} was rejected — stock put back into main stock`,
+        stockApplied: true,
+        entryType: "tax_invoice_reversal",
+      });
+    }
+  }
+
   // Stock lines that were removed because their tax invoice was deleted.
   // The original "received" row is gone with the line, so this is a record
   // only — it never moves the running balance (see `counts` below); the
@@ -640,6 +689,7 @@ export const getPartHistory = asyncHandler(async (req, res) => {
     ...rndReturnMovements,
     ...rndConsumeMovements,
     ...sampleMovements,
+    ...taxInvoiceMovements,
     ...invoiceDeletionMovements,
     ...manualMovements,
   ].filter((m) => Number(m.quantity) > 0);
@@ -688,6 +738,10 @@ export const getPartHistory = asyncHandler(async (req, res) => {
   const sampleStock = part.sampleStock || 0;
   // Net of anything reverted back to stock.
   const issuedInKits = sumQty(kitMovements) - sumQty(kitRevertMovements);
+  // Sent out on tax invoices, net of rejected invoices (stock put back).
+  const issuedOnInvoices =
+    sumQty(taxInvoiceMovements.filter((m) => m.direction === "out")) -
+    sumQty(taxInvoiceMovements.filter((m) => m.direction === "in"));
   const expectedTotal = mainStock + iqcStock + awaitingInvoice + rndStock + sampleStock;
   // Units used up from R&D stock (consumed) — gone for good, but still part of
   // what has ever been accounted for.
@@ -700,9 +754,10 @@ export const getPartHistory = asyncHandler(async (req, res) => {
     sampleStock,
     expectedTotal,
     issuedInKits,
+    issuedOnInvoices,
     consumedInRnd,
     rejected,
-    allInTotal: expectedTotal + issuedInKits + consumedInRnd,
+    allInTotal: expectedTotal + issuedInKits + issuedOnInvoices + consumedInRnd,
     // Opening stock loaded from the seeding sheet (read-only lookup); 0 = none.
     seededQty: Number(loadSeededFromSheet()[part.ttUniquePartNumber]) || 0,
     unit: part.unit || "",
@@ -1722,6 +1777,22 @@ function checkStockMismatch({ main, iqc, awaiting, rnd, sample = 0, appliedIn, k
 
 
 /*
+  Quantity per part that left main stock on generated TAX INVOICES (net of
+  rejected invoices, whose stock was put back). Counts as outward in the
+  stock-vs-history check, exactly like kit issues.
+*/
+async function taxInvoiceOutwardByPart(partIds) {
+  const match = { stockDeducted: true, stockReversedAt: null };
+  const agg = await TaxInvoiceGen.aggregate([
+    { $match: match },
+    { $unwind: "$items" },
+    { $match: { "items.part": partIds ? { $in: partIds } : { $ne: null } } },
+    { $group: { _id: "$items.part", qty: { $sum: "$items.quantity" } } },
+  ]);
+  return new Map(agg.map((a) => [String(a._id), a.qty]));
+}
+
+/*
   Stock-vs-history flag for the Parts master list.
   Same check the Stock report (Excel) uses: the stock the system holds
   (Main + IQC + Awaiting invoice + R&D + Samples) is compared with
@@ -1772,6 +1843,7 @@ async function attachStockMismatch(parts) {
     { $group: { _id: "$lines.part", qty: { $sum: "$lines.qtyIssued" } } },
   ]);
   const kitByPart = new Map(kitAgg.map((k) => [String(k._id), k.qty]));
+  for (const [k, q] of await taxInvoiceOutwardByPart(ids)) kitByPart.set(k, (kitByPart.get(k) || 0) + q);
 
   for (const p of parts) {
     const pd = pending.get(String(p._id)) || { applied: 0, iqc: 0, awaiting: 0 };
@@ -1882,6 +1954,8 @@ export const exportStockSummaryXlsx = asyncHandler(async (req, res) => {
     { $group: { _id: "$lines.part", qty: { $sum: "$lines.qtyIssued" } } },
   ]);
   const kitByPart = new Map(kitAgg.map((k) => [String(k._id), k.qty]));
+  // Tax-invoice issues are outward movements too (shown together with kit issues here).
+  for (const [k, q] of await taxInvoiceOutwardByPart(null)) kitByPart.set(k, (kitByPart.get(k) || 0) + q);
 
   const seededSheet = loadSeededFromSheet(); // read-only lookup, see above
   const { byPart: adjustmentsByPart, firstLogAt } = await loadManualAdjustments();
