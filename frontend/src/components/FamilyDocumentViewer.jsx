@@ -15,14 +15,16 @@ import { cn } from "@/lib/utils";
   When the number belongs to a family (25, 25A, 25B) every version gets a tab
   along the top, so you can flip between them without closing the window.
 
-  kind       "upload" (uploaded PO/PI file) | "po" (generated PO) | "pi" (generated PI)
+  kind       "upload" (uploaded PO/PI file) | "po" (generated PO) | "pi" (generated PI) | "taxinv" (generated tax invoice)
   members    every record in the family (the clicked one included)
   startId    the record that was clicked
   numberOf   (record) => its number text
   describe   (record) => "Vendor · date" line under the title
 */
 
-const DOWNLOAD_PATH = { po: (id) => `/po-generator/${id}/download`, pi: (id) => `/pi-generator/${id}/download` };
+const DOWNLOAD_PATH = { po: (id) => `/po-generator/${id}/download`, pi: (id) => `/pi-generator/${id}/download`,
+  taxinv: (id) => `/tax-invoice-generator/${id}/download`,
+};
 
 // "/api/po-generator/x/download" -> "/po-generator/x/download" (the axios
 // client already points at /api).

@@ -2320,7 +2320,33 @@ useEffect(() => {
                                     </span>
                                   </button>
                                 ) : null}
+                                {(e.entryType === "tax_invoice_issue" || e.entryType === "tax_invoice_reversal") &&
+                                e.reference?.id ? (
+                                  <button
+                                    type="button"
+                                    className="flex max-w-full items-center gap-1 truncate text-primary hover:underline"
+                                    title="Open this generated tax invoice"
+                                    onClick={() =>
+                                      navigate(`/documents?tab=tax&generatedId=${e.reference.id}`, {
+                                        // Closing the invoice brings the user back to this
+                                        // same part's history.
+                                        state: {
+                                          returnTo: "/parts",
+                                          reopenPartId: part._id,
+                                          reopenHistory: true,
+                                        },
+                                      })
+                                    }
+                                  >
+                                    <ExternalLink className="h-3 w-3 shrink-0" />
+                                    <span className="truncate">
+                                      {`${e.reference.type}${e.reference.number ? ` #${e.reference.number}` : ""}`}
+                                    </span>
+                                  </button>
+                                ) : null}
                                 {e.taxInvoiceId ||
+                                ((e.entryType === "tax_invoice_issue" || e.entryType === "tax_invoice_reversal") &&
+                                  e.reference?.id) ||
                                 (canOpenKits &&
                                   (e.entryType === "kit_issue" || e.entryType === "kit_revert") &&
                                   (e.issueId || e.reference?.id)) ? null : (
