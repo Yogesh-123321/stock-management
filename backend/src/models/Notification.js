@@ -19,7 +19,7 @@ const notificationSchema = new mongoose.Schema(
     link: { type: String, default: "" },
     entityType: {
       type: String,
-      enum: ["po", "pi", "part", "vendor", "buyer", "other"],
+      enum: ["po", "pi", "taxinvoice", "part", "vendor", "buyer", "other"],
       default: "other",
     },
     entityId: { type: mongoose.Schema.Types.ObjectId, default: null },

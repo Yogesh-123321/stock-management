@@ -343,7 +343,8 @@ export async function generateTaxInvoice(req, res) {
       totalAmount,
       amountInWords: inrWords(totalAmount),
       taxAmountInWords: taxAmount > 0 ? inrWords(taxAmount) : "",
-      approvalStatus: isAdminRole(req.user?.role) ? "approved" : "pending",
+      // Every invoice — admin-created ones included — waits for an admin decision.
+      approvalStatus: "pending",
       createdByUser: req.user?._id,
     });
     } catch (createErr) {
@@ -351,25 +352,21 @@ export async function generateTaxInvoice(req, res) {
       throw createErr;
     }
 
-    if (!isAdminRole(req.user?.role)) {
-      // Non-admin invoices wait for admin sign-off (same flow as the PI generator).
-      const totalQty = items.reduce((n, it) => n + (Number(it.quantity) || 0), 0);
-      await createDocumentApproval({
-        docType: "taxinvoice",
-        docId: invoice._id,
-        refNo: invoice.invoiceNo,
-        requestedBy: req.user,
-        summary: `${buyer.name} — ${items.length} item(s), ${totalQty} qty`,
-        amount: totalAmount,
-        requestRemarks: [invoice.termsOfDelivery, invoice.modeTermsOfPayment && `Payment terms: ${invoice.modeTermsOfPayment}`]
-          .filter(Boolean)
-          .join(" · "),
-        payload: { invoiceNo: invoice.invoiceNo, buyerName: buyer.name, buyerGSTIN: buyer.gstin },
-      });
-    } else {
-      // Admin-created invoices are approved immediately, so archive right away.
-      await tryArchiveInvoicePdf(invoice);
-    }
+    // Every invoice goes to the admin queue for sign-off (same flow as the PI generator),
+    // whoever generated it. The PDF is archived once it is approved (see downloadTaxInvoice).
+    const totalQty = items.reduce((n, it) => n + (Number(it.quantity) || 0), 0);
+    await createDocumentApproval({
+      docType: "taxinvoice",
+      docId: invoice._id,
+      refNo: invoice.invoiceNo,
+      requestedBy: req.user,
+      summary: `${buyer.name} — ${items.length} item(s), ${totalQty} qty`,
+      amount: totalAmount,
+      requestRemarks: [invoice.termsOfDelivery, invoice.modeTermsOfPayment && `Payment terms: ${invoice.modeTermsOfPayment}`]
+        .filter(Boolean)
+        .join(" · "),
+      payload: { invoiceNo: invoice.invoiceNo, buyerName: buyer.name, buyerGSTIN: buyer.gstin },
+    });
 
     res.status(201).json(invoice);
   } catch (err) {
@@ -445,8 +442,8 @@ export async function downloadTaxInvoice(req, res) {
     const doc = await TaxInvoiceGen.findById(req.params.id);
     if (!doc) return res.status(404).json({ message: "Tax invoice not found" });
 
-    // Only an approved invoice may leave the building.
-    if (doc.approvalStatus && doc.approvalStatus !== "approved" && !isAdminRole(req.user?.role)) {
+    // Only an approved invoice may leave the building — admins included.
+    if (doc.approvalStatus && doc.approvalStatus !== "approved") {
       return res.status(403).json({
         message: `This tax invoice is ${doc.approvalStatus}. PDF download unlocks after admin approval.`,
       });
