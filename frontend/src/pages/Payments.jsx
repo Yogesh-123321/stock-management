@@ -34,6 +34,7 @@ import {
 } from "@/components/ui/dialog";
 import InvoicePreviewDialog from "@/components/InvoicePreviewDialog";
 import BillingReport from "@/components/BillingReport";
+import SalesInvoicePayments from "@/components/SalesInvoicePayments";
 import { SortableHead, useSort } from "@/components/SortableHead";
 
 // Keep in step with PAYMENT_METHODS in backend/src/models/TaxInvoice.js.
@@ -702,7 +703,7 @@ function PaymentDetailsDialog({ invoice, onClose, onPreview, onEdit, onPay, onDe
 /* Page                                                                */
 /* ------------------------------------------------------------------ */
 
-export default function Payments() {
+function PurchaseBilling() {
   const { can } = useAuth();
   const allowed = can("payment.pay");
 
@@ -1147,6 +1148,45 @@ export default function Payments() {
       <EditPaymentDialog invoice={editInvoice} onClose={() => setEditInvoice(null)} onSaved={load} />
 
       <PayDialog invoice={payInvoice} onClose={() => setPayInvoice(null)} onPaid={load} />
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Payments: bills we pay (vendors)  |  invoices we issue (buyers)     */
+/* ------------------------------------------------------------------ */
+
+const SECTIONS = [
+  { key: "purchase", label: "Purchase bills", hint: "vendor invoices we pay" },
+  { key: "sales", label: "Sales invoices", hint: "tax invoices we issued — payment awaited" },
+];
+
+export default function Payments() {
+  const { can } = useAuth();
+  const [section, setSection] = useState("purchase");
+
+  // No billing right: PurchaseBilling shows the "no access" message.
+  if (!can("payment.pay")) return <PurchaseBilling />;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex w-fit flex-wrap gap-1 rounded-md bg-secondary p-0.5">
+        {SECTIONS.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            onClick={() => setSection(t.key)}
+            title={t.hint}
+            className={cn(
+              "rounded px-4 py-1.5 text-sm font-medium transition-colors",
+              section === t.key ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {section === "purchase" ? <PurchaseBilling /> : <SalesInvoicePayments />}
     </div>
   );
 }

@@ -33,6 +33,78 @@ const itemSchema = new mongoose.Schema(
   { _id: false }
 );
 
+
+/*
+  Money received from the buyer against an invoice we issued. Mirrors the
+  payment block on TaxInvoice (the vendor invoices we pay) so both screens in
+  Payments behave the same way: unpaid -> partial -> paid, every receipt kept
+  as an installment, edits and deletions kept as an audit trail.
+  An invoice with no payment.status (every invoice until a receipt is recorded,
+  and all created before this existed) counts as unpaid — or as paid if it was
+  already marked "closed" by hand. See controllers/salesBillingController.js.
+*/
+export const RECEIPT_METHODS = ["NEFT", "RTGS", "IMPS", "UPI", "Cheque", "Card", "Other", "Cash"];
+export const CASH_RECEIPT = "Cash";
+
+const installmentSchema = new mongoose.Schema({
+  amount: { type: Number, min: 0, required: true },
+  method: { type: String, trim: true, default: "" },
+  utrNumber: { type: String, trim: true, default: null },
+  paymentDate: { type: Date, default: null },
+  paidAt: { type: Date, default: Date.now },
+  paidBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+  paidByName: { type: String, default: "" },
+  remarks: { type: String, default: "" },
+});
+
+const paymentSchema = new mongoose.Schema(
+  {
+    status: { type: String, enum: ["unpaid", "partial", "paid"], default: "unpaid" },
+    paidAmount: { type: Number, min: 0, default: 0 },
+    // The top-level fields below always mirror the latest installment.
+    method: { type: String, trim: true, default: "" },
+    utrNumber: { type: String, trim: true, default: null },
+    paymentDate: { type: Date, default: null },
+    paidAt: { type: Date, default: null },
+    paidBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    paidByName: { type: String, default: "" },
+    remarks: { type: String, default: "" },
+    installments: { type: [installmentSchema], default: [] },
+    editedAt: { type: Date, default: null },
+    editedByName: { type: String, default: "" },
+    editHistory: {
+      type: [
+        {
+          at: { type: Date, default: Date.now },
+          by: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+          byName: { type: String, default: "" },
+          changes: [{ field: String, from: String, to: String, _id: false }],
+          _id: false,
+        },
+      ],
+      default: [],
+    },
+    deletedPayments: {
+      type: [
+        {
+          at: { type: Date, default: Date.now },
+          by: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+          byName: { type: String, default: "" },
+          reason: { type: String, default: "" },
+          amount: { type: Number, default: 0 },
+          method: { type: String, default: "" },
+          utrNumber: { type: String, default: null },
+          paymentDate: { type: Date, default: null },
+          paidByName: { type: String, default: "" },
+          _id: false,
+        },
+      ],
+      default: [],
+    },
+  },
+  { _id: false }
+);
+
 const taxInvoiceGenSchema = new mongoose.Schema(
   {
     invoiceNo: { type: String, required: true, trim: true, unique: true },
@@ -88,6 +160,9 @@ const taxInvoiceGenSchema = new mongoose.Schema(
       index: true,
     },
     closedAt: { type: Date, default: null },
+    // Money received from the buyer (see paymentSchema above). Managed from the
+    // Payments page; "status" above is kept in step (closed once fully paid).
+    payment: { type: paymentSchema },
     // Stock taken out of Part.quantityInStock for the part-linked lines when the
     // invoice was generated. If the invoice is later rejected the quantity is
     // put back and stockReversedAt is stamped (see restoreTaxInvoiceStock).
