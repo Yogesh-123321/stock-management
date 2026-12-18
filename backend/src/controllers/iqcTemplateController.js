@@ -1,6 +1,7 @@
 import asyncHandler from "express-async-handler";
 import IqcTemplate from "../models/IqcTemplate.js";
 import { uploadFileToCloudinary } from "../config/cloudinary.js";
+import { deleteCloudinaryFiles } from "../utils/cloudinaryCleanup.js";
 
 // `parameters` arrives as a real array on a plain JSON request, but as a
 // JSON-encoded string when the form is submitted as multipart/form-data
@@ -128,16 +129,20 @@ export const updateIqcTemplate = asyncHandler(async (req, res) => {
 
   template.materialName = nextMaterialName;
   template.parameters = nextParameters;
+  let removedReferenceUrl = "";
 
   if (req.file) {
     template.referenceFileUrl = await uploadFileToCloudinary(req.file, { category: "iqc-templates" });
     template.referenceFileName = req.file.originalname || "";
   } else if (String(req.body.removeReferenceFile || "") === "true") {
+    removedReferenceUrl = template.referenceFileUrl;
     template.referenceFileUrl = "";
     template.referenceFileName = "";
   }
 
   await template.save();
+  // "Remove file" was clicked — take the old reference file off Cloudinary too.
+  if (removedReferenceUrl) await deleteCloudinaryFiles(removedReferenceUrl);
 
   res.json(template);
 });
@@ -151,5 +156,7 @@ export const deleteIqcTemplate = asyncHandler(async (req, res) => {
   }
 
   await template.deleteOne();
+  // Its reference image / PDF goes too.
+  await deleteCloudinaryFiles(template.referenceFileUrl);
   res.json({ deleted: true, id: template._id });
 });

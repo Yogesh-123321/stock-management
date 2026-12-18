@@ -18,6 +18,7 @@ import { buildPartNumber } from "../utils/generatePartNumber.js";
 import { getEmbeddings, cosineSimilarity, EmbeddingError } from "../utils/embeddings.js";
 import { notifyUsers } from "../utils/notify.js";
 import { assertCanBookPart } from "../utils/stockBooking.js";
+import { partFileUrls, deletePartFiles } from "../utils/cloudinaryCleanup.js";
 
 /*
   Attaches, to each part, how much of it currently sits in SAVED kits — i.e.
@@ -1422,7 +1423,12 @@ export const deletePart = asyncHandler(async (req, res) => {
   await Part.updateMany({ alternateOf: part._id }, { $set: { alternateOf: null } });
   await Part.updateMany({ alternateParts: part._id }, { $pull: { alternateParts: part._id } });
 
+  // Photo, datasheet and every file in its document history — removed from
+  // Cloudinary once the part itself is gone.
+  const fileUrls = partFileUrls(part);
+
   await part.deleteOne();
+  await deletePartFiles(part._id, fileUrls);
   res.json({ message: "Part deleted", _id: part._id });
 });
 

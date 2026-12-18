@@ -1,5 +1,6 @@
 import asyncHandler from "express-async-handler";
 import { uploadFileToCloudinary } from "../config/cloudinary.js";
+import { deleteCloudinaryFiles } from "../utils/cloudinaryCleanup.js";
 import mongoose from "mongoose";
 import TaxInvoice, { GST_TYPES } from "../models/TaxInvoice.js";
 import PurchaseOrder from "../models/PurchaseOrder.js";
@@ -852,6 +853,8 @@ export const deleteTaxInvoice = asyncHandler(async (req, res) => {
   }
 
   await invoice.deleteOne();
+  // The uploaded invoice file goes too.
+  await deleteCloudinaryFiles(invoice.documentUrl);
 
   res.json({
     message: "Tax invoice deleted",

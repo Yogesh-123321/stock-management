@@ -7,6 +7,7 @@ import StockEntry from "../models/StockEntry.js";
 import ReceivingSession from "../models/ReceivingSession.js";
 import Part from "../models/Part.js";
 import { uploadFileToCloudinary } from "../config/cloudinary.js";
+import { deleteCloudinaryFiles } from "../utils/cloudinaryCleanup.js";
 import { generateBatchCode } from "../utils/batchCode.js";
 import { reconcileDelivery } from "./taxInvoiceController.js";
 
@@ -310,6 +311,8 @@ export const deleteInwardChallan = asyncHandler(async (req, res) => {
   }
 
   await challan.deleteOne();
+  // The uploaded challan file goes too.
+  await deleteCloudinaryFiles(challan.documentUrl);
 
   res.json({
     message: "Challan deleted",
