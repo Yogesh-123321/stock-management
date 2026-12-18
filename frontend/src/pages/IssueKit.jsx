@@ -2152,7 +2152,7 @@ function KitsPanel({
     setBusyDraftId(draft._id);
     try {
       const { data } = await api.post(`/kits/drafts/${draft._id}/issue`, {});
-      const shortCount = (data.lines || []).filter((l) => (l.qtyShort || 0) > 0).length;
+      const shortCount = (data.lines || []).filter((l) => (l.qtyShort || 0) > 0 && !l.manuallyCompleted).length;
       if (shortCount > 0) {
         toast.error(
           `Issued as ${data.issueCode} — ${shortCount} part(s) were short and only partially deducted`,
@@ -2689,6 +2689,14 @@ export default function IssueKit() {
   // auto default (min of available stock and required qty) shown in the
   // input. Cleared whenever a new template is chosen or after a submit.
   const [issueQtyOverrides, setIssueQtyOverrides] = useState({});
+  // Parts ticked "Mark completed" — closed even though the required qty is not
+  // met (e.g. discontinued midway), keyed by ttUniquePartNumber. A remark saying
+  // why is compulsory for every ticked part. Saved with the kit, so they come
+  // back when a saved kit is resumed.
+  const [manualComplete, setManualComplete] = useState({});
+  const [completeRemarks, setCompleteRemarks] = useState({});
+  // Same idea as pendingResumeRef, for the "Mark completed" ticks of a resumed kit.
+  const pendingManualRef = useRef(null);
   // Per-line overrides to apply once a template finishes (re)loading as
   // part of resuming a saved kit — set synchronously in resumeDraft, read
   // and cleared once the template's items have arrived. A ref rather than
@@ -2710,6 +2718,8 @@ export default function IssueKit() {
     setLoadingTemplate(true);
     setShortages(null);
     setIssueQtyOverrides({});
+    setManualComplete({});
+    setCompleteRemarks({});
     api
       .get(`/kits/${templateId}`)
       .then(({ data }) => {
@@ -2718,11 +2728,17 @@ export default function IssueKit() {
           setIssueQtyOverrides(pendingResumeRef.current);
           pendingResumeRef.current = null;
         }
+        if (pendingManualRef.current) {
+          setManualComplete(pendingManualRef.current.complete);
+          setCompleteRemarks(pendingManualRef.current.remarks);
+          pendingManualRef.current = null;
+        }
       })
       .catch((err) => {
         toast.error(err.response?.data?.message || "Could not load that kit template");
         setTemplate(null);
         pendingResumeRef.current = null;
+        pendingManualRef.current = null;
       })
       .finally(() => setLoadingTemplate(false));
   }, [templateId]);
@@ -2825,7 +2841,7 @@ export default function IssueKit() {
     [issuableItems, qtyNum, issuedByPart, issuedToVendorByPart]
   );
 
-  const hasShortfall = preview.some((p) => !p.ok);
+  const hasShortfall = preview.some((p) => !p.ok && !manualComplete[p.ttUniquePartNumber]);
 
   // The qty currently shown/used for a row: whatever the user typed for
   // that part, or the auto default (min of available, required) if they
@@ -2860,6 +2876,8 @@ export default function IssueKit() {
     setTemplateId("");
     setTemplate(null);
     setIssueQtyOverrides({});
+    setManualComplete({});
+    setCompleteRemarks({});
     setDraftId(null);
     setIssueCode("");
     setCodeCustom(false);
@@ -2868,6 +2886,7 @@ export default function IssueKit() {
     setExtraLines([]);
     setAddingPart(false);
     pendingResumeRef.current = null;
+    pendingManualRef.current = null;
   };
 
   // Loads a saved kit back into the form above so editing can continue —
@@ -2879,6 +2898,16 @@ export default function IssueKit() {
       overrides[l.ttUniquePartNumber] = String(l.qtyIssued);
     });
     pendingResumeRef.current = overrides;
+    // "Mark completed" ticks (and their remarks) saved on the kit's parts.
+    const resumedComplete = {};
+    const resumedRemarks = {};
+    (draft.lines || []).forEach((l) => {
+      if (l.manuallyCompleted) {
+        resumedComplete[l.ttUniquePartNumber] = true;
+        resumedRemarks[l.ttUniquePartNumber] = l.manuallyCompletedReason || "";
+      }
+    });
+    pendingManualRef.current = { complete: resumedComplete, remarks: resumedRemarks };
     setDraftId(draft._id);
     setQuantity(String(draft.quantity || 1));
     setVendor(draft.vendor || null);
@@ -2912,6 +2941,9 @@ export default function IssueKit() {
       // so apply the overrides directly instead of leaving them pending.
       setIssueQtyOverrides(overrides);
       pendingResumeRef.current = null;
+      setManualComplete(resumedComplete);
+      setCompleteRemarks(resumedRemarks);
+      pendingManualRef.current = null;
     } else {
       setTemplateId(nextTemplateId);
     }
@@ -2928,6 +2960,21 @@ export default function IssueKit() {
       resetAfterIssue();
     }
   };
+
+  // A remark is compulsory for every part marked completed. Returns the first
+  // part that is ticked without one (or undefined when all is well).
+  const findMissingCompleteRemark = () =>
+    preview.find(
+      (p) => manualComplete[p.ttUniquePartNumber] && !(completeRemarks[p.ttUniquePartNumber] || "").trim()
+    );
+
+  // The "Mark completed" part of a line sent to the server.
+  const completeFieldsFor = (p) => ({
+    manuallyCompleted: !!manualComplete[p.ttUniquePartNumber],
+    manuallyCompletedReason: manualComplete[p.ttUniquePartNumber]
+      ? (completeRemarks[p.ttUniquePartNumber] || "").trim()
+      : "",
+  });
 
   // Validates the parts added to this kit and builds what the server needs:
   // `extraItems` (the part + its qty required per kit) and the matching
@@ -2966,6 +3013,11 @@ export default function IssueKit() {
       toast.error("Choose a kit template first");
       return;
     }
+    const missingRemark = findMissingCompleteRemark();
+    if (missingRemark) {
+      toast.error(`Enter a remark for ${missingRemark.ttUniquePartNumber} — a reason is required to mark it completed`);
+      return;
+    }
     const linesPayload = [];
     for (const p of preview) {
       const q = qtyToIssueFor(p);
@@ -2973,7 +3025,7 @@ export default function IssueKit() {
         toast.error(`Qty for ${p.ttUniquePartNumber} must be a number of 0 or more`);
         return;
       }
-      linesPayload.push({ ttUniquePartNumber: p.ttUniquePartNumber, qtyIssued: q });
+      linesPayload.push({ ttUniquePartNumber: p.ttUniquePartNumber, qtyIssued: q, ...completeFieldsFor(p) });
     }
     const extras = buildExtras(false);
     if (!extras) return;
@@ -3030,6 +3082,12 @@ export default function IssueKit() {
       return;
     }
 
+    const missingRemark = findMissingCompleteRemark();
+    if (missingRemark) {
+      toast.error(`Enter a remark for ${missingRemark.ttUniquePartNumber} — a reason is required to mark it completed`);
+      return;
+    }
+
     // Validate the per-line qty-to-issue overrides before sending: each
     // must be a non-negative whole number and can never exceed what's
     // actually in stock for that part.
@@ -3046,7 +3104,7 @@ export default function IssueKit() {
         );
         return;
       }
-      linesPayload.push({ ttUniquePartNumber: p.ttUniquePartNumber, qtyIssued: q });
+      linesPayload.push({ ttUniquePartNumber: p.ttUniquePartNumber, qtyIssued: q, ...completeFieldsFor(p) });
     }
     const extras = buildExtras(true);
     if (!extras) return;
@@ -3067,7 +3125,7 @@ export default function IssueKit() {
       const { data } = draftId
         ? await api.post(`/kits/drafts/${draftId}/issue`, body)
         : await api.post(`/kits/${template._id}/issue`, body);
-      const shortLines = (data.lines || []).filter((l) => (l.qtyShort || 0) > 0);
+      const shortLines = (data.lines || []).filter((l) => (l.qtyShort || 0) > 0 && !l.manuallyCompleted);
       if (shortLines.length > 0) {
         toast.error(
           `Issued ${qtyNum} × "${template.kitName}" — ${shortLines.length} part(s) were short and only partially deducted`,
@@ -3278,6 +3336,9 @@ export default function IssueKit() {
                         const issuingNow = Number(qtyToIssueFor(p)) || 0;
                         const overBy = r4((Number(p.previouslyIssued) || 0) + issuingNow - (Number(p.required) || 0));
                         const isOver = p.required > 0 && overBy > 1e-9;
+                        const isManual = !!manualComplete[p.ttUniquePartNumber];
+                        // Still short of the requirement with what is being issued now.
+                        const stillShort = r4((Number(p.required) || 0) - (Number(p.previouslyIssued) || 0) - issuingNow) > 1e-9;
                         return (
                         <tr
                           key={p._id}
@@ -3340,6 +3401,15 @@ export default function IssueKit() {
                                 <AlertTriangle className="h-3 w-3" />
                                 Over-issue +{overBy}
                               </Badge>
+                            ) : isManual ? (
+                              <Badge
+                                variant="success"
+                                className="gap-1"
+                                title="Marked completed manually — no more of this part is needed"
+                              >
+                                <CheckCircle2 className="h-3 w-3" />
+                                Completed
+                              </Badge>
                             ) : p.ok ? (
                               <Badge variant="success" className="gap-1">
                                 <CheckCircle2 className="h-3 w-3" />
@@ -3351,10 +3421,39 @@ export default function IssueKit() {
                                 Short
                               </Badge>
                             )}
-                            {!p.ok && (
+                            {!p.ok && !isManual && (
                               <ShortageHints
                                 supply={p.supply}
                                 shortBy={r4((Number(p.required) || 0) - (Number(p.available) || 0))}
+                              />
+                            )}
+                            {/* Close the part out by hand, even if the required qty is not met. */}
+                            {(stillShort || isManual) && (
+                              <label
+                                className="mt-1 flex cursor-pointer items-center gap-1 text-[10px] text-muted-foreground"
+                                title="Mark this part completed even though the required quantity was not met (e.g. discontinued). Later kits will show it as completed."
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="h-3 w-3"
+                                  checked={isManual}
+                                  onChange={(e) =>
+                                    setManualComplete((prev) => ({ ...prev, [p.ttUniquePartNumber]: e.target.checked }))
+                                  }
+                                />
+                                Mark completed
+                              </label>
+                            )}
+                            {isManual && (
+                              <Input
+                                className="mt-1 h-7 min-w-[150px] px-1.5 text-[11px]"
+                                placeholder="Remark (required) — why?"
+                                maxLength={300}
+                                required
+                                value={completeRemarks[p.ttUniquePartNumber] || ""}
+                                onChange={(e) =>
+                                  setCompleteRemarks((prev) => ({ ...prev, [p.ttUniquePartNumber]: e.target.value }))
+                                }
                               />
                             )}
                           </td>
